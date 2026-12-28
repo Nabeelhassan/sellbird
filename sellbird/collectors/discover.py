@@ -21,11 +21,17 @@ already learned.
 """
 
 import asyncio
+import csv
+import io
 import time
 import base64
+import json
 import logging
 import math
 import re
+import shutil
+import tempfile
+from pathlib import Path
 from html import unescape
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -1382,6 +1388,119 @@ class OpenStreetMap(DiscoveryProvider):
         return out
 
 
+class GoogleMapsScraper(DiscoveryProvider):
+    """Google Maps listings through the open-source google-maps-scraper binary.
+
+    Free and keyless: Sellbird shells out to gosom/google-maps-scraper in
+    fast mode (plain HTTP search results, no browser) for each query and
+    reads its JSONL output. Scraping Maps HTML breaks Google's terms and can
+    be rate-limited or blocked; keep it for small local runs.
+    """
+
+    key = "google_maps"
+    label = "Google Maps (google-maps-scraper)"
+    kind = "listings"
+    needs_coordinates = True
+    blurb = ("Free Google Maps results via the open-source google-maps-scraper "
+             "binary: name, category, address, phone, website, rating, review "
+             "count and coordinates.")
+    cost_note = "free (self-hosted; no API key)"
+    free_tier = "unlimited locally, within Google's own limits"
+    signup_url = "https://github.com/gosom/google-maps-scraper"
+    env_keys = ("google_maps_scraper_bin",)
+    caveat = ("Scrapes Google Maps HTML, which Google's terms forbid and can "
+              "block; keep it to small runs. Needs the google-maps-scraper "
+              "binary (GOOGLE_MAPS_SCRAPER_BIN in .env). Fast mode needs "
+              "coordinates — pair with grid_cell_km for coverage. No emails.")
+    TIMEOUT_SECONDS = 240
+
+    def _binary(self, env: dict) -> str:
+        raw = (env.get("google_maps_scraper_bin") or "").strip()
+        if not raw:
+            return ""
+        found = shutil.which(raw)
+        if found:
+            return found
+        path = Path(raw).expanduser()
+        return str(path) if path.is_file() else ""
+
+    async def fetch(self, client, env, query):
+        binary = self._binary(env)
+        if not binary:
+            configured = (env.get("google_maps_scraper_bin") or "").strip()
+            raise RuntimeError(
+                "google-maps-scraper binary not found"
+                + (f" at {configured!r}" if configured else "")
+                + ". Build or download it from "
+                "https://github.com/gosom/google-maps-scraper and set "
+                "GOOGLE_MAPS_SCRAPER_BIN in .env.")
+        if not query.coordinate:
+            logger.warning("google_maps: no coordinate for %r — fast mode needs "
+                           "a lat,lng to search around", query.keyword())
+            return []
+        parts = (query.coordinate.split(",") + ["", "", ""])[:3]
+        lat, lng = parts[0].strip(), parts[1].strip()
+        radius_km = _num(parts[2]) or 40.0
+        if not lat or not lng:
+            return []
+        radius_m = int(max(1.0, radius_km) * 1000)
+        zoom = max(3, min(16, round(math.log2(40000 / max(radius_km, 0.5)))))
+        batches = max(1, min(10, -(-int(query.limit or 20) // 20)))
+        text = f"{query.term} in {query.location}" if query.location else query.term
+
+        with tempfile.TemporaryDirectory(prefix="sellbird-gmaps-") as tmp:
+            inp = Path(tmp) / "queries.txt"
+            out = Path(tmp) / "results.jsonl"
+            inp.write_text(text + "\n", encoding="utf-8")
+            args = [
+                binary, "-fast-mode", "-json",
+                "-input", str(inp), "-results", str(out),
+                "-geo", f"{lat},{lng}", "-radius", str(radius_m),
+                "-zoom", str(zoom), "-depth", str(batches), "-lang", "en",
+            ]
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *args, cwd=tmp, stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except OSError as e:
+                raise RuntimeError(f"could not run google-maps-scraper: {e}") from e
+            try:
+                _, stderr = await asyncio.wait_for(proc.communicate(),
+                                                   timeout=self.TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.communicate()
+                raise RuntimeError(
+                    f"google-maps-scraper timed out after {self.TIMEOUT_SECONDS}s")
+            if proc.returncode != 0:
+                detail = (stderr or b"").decode("utf-8", "replace").strip()[-300:]
+                raise RuntimeError(
+                    f"google-maps-scraper exited {proc.returncode}"
+                    + (f": {detail}" if detail else ""))
+            if not out.exists():
+                return []
+            businesses = []
+            for line in out.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                # The scraper writes one JSON array of entries per line (a
+                # single object is accepted too, for hand-made files).
+                rows = data if isinstance(data, list) else [data]
+                for row in rows:
+                    biz = business_from_google_maps_row(row, location=query.location,
+                                                        provider=self.key)
+                    if biz is not None:
+                        businesses.append(biz)
+            return businesses
+
+
 class ScavioProvider(DiscoveryProvider):
     """Shared plumbing for the two Scavio adapters: one key, one credit price.
 
@@ -1635,9 +1754,156 @@ class ScavioSearch(ScavioProvider):
         return out
 
 
+def _gmaps_category(row: dict) -> str:
+    category = row.get("category") or ""
+    if isinstance(category, list):
+        category = category[0] if category else ""
+    if not category:
+        categories = row.get("categories")
+        if isinstance(categories, str):
+            categories = [categories]
+        if isinstance(categories, list) and categories:
+            category = categories[0]
+    return str(category or "").strip()
+
+
+def business_from_google_maps_row(row: dict, *, location: str = "",
+                                  provider: str = "google_maps") -> Business | None:
+    """One google-maps-scraper JSONL/CSV row → a Business, or None."""
+    if not isinstance(row, dict):
+        return None
+    name = str(row.get("title") or row.get("name") or "").strip()
+    if not name:
+        return None
+    site = str(row.get("web_site") or row.get("website") or "").strip()
+    phone = str(row.get("phone") or "").strip()
+    address = str(row.get("address") or "").strip()
+    latitude = _num(row.get("latitude"))
+    longitude = _num(row.get("longitude", row.get("longtitude")))
+    rating = _num(row.get("review_rating", row.get("rating")))
+    reviews = _num(row.get("review_count", row.get("reviews")))
+    place_id = str(row.get("place_id") or row.get("data_id") or "").strip()
+    cid = str(row.get("cid") or "").strip()
+    external = f"gmaps:{place_id or cid}" if (place_id or cid) else ""
+    link = str(row.get("link") or "").strip()
+    source_url = link or (f"https://www.google.com/maps/place/?q=place_id:{place_id}"
+                          if place_id else site)
+    return Business(
+        name=name,
+        domain=normalize_domain(site),
+        website=site,
+        phone=phone,
+        address=address,
+        latitude=latitude,
+        longitude=longitude,
+        location=location,
+        category=_gmaps_category(row),
+        rating=rating,
+        review_count=int(reviews) if reviews is not None else None,
+        has_website=bool(site),
+        external_id=external,
+        source_url=source_url,
+        provider=provider,
+    )
+
+
+async def import_google_maps_file(state, config, path) -> "DiscoveryReport":
+    """Import a google-maps-scraper JSONL/CSV export into companies.
+
+    The offline half of the Google Maps provider: run the scraper yourself
+    (binary or Docker), then bring its file straight into the database with
+    the same junk filtering, dedupe and observations as a live discovery run.
+    """
+    from sellbird.config import live_do_not_contact
+    from sellbird.gate import do_not_contact_domain_match
+    from sellbird.signals import seed_signal_catalog
+
+    file_path = Path(path).expanduser()
+    report = DiscoveryReport(provider="google_maps", queries=1)
+    if not file_path.is_file():
+        report.errors.append(f"Import file not found: {file_path}")
+        return report
+    text = file_path.read_text(encoding="utf-8-sig", errors="replace")
+    rows: list[dict] = []
+    if file_path.suffix.lower() == ".csv":
+        rows = [dict(r) for r in csv.DictReader(io.StringIO(text))]
+    else:
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict):
+                rows.append(item)
+            elif isinstance(item, list):
+                rows.extend(x for x in item if isinstance(x, dict))
+    if not rows:
+        report.errors.append(f"No rows found in {file_path}")
+        return report
+
+    await seed_signal_catalog(state)
+    confirmed = await state.confirmed_signal_codes()
+    if not confirmed:
+        report.errors.append(
+            "no signals confirmed. Confirm signals first (dashboard → Signals, "
+            "or `sellbird signals --confirm free`) or discovery has nothing to record")
+        report.stopped = "no confirmed signals"
+        return report
+
+    report.run_id = await state.start_run(
+        "discover_import", provider="google_maps",
+        params={"file": str(file_path), "rows": len(rows)},
+    )
+    do_not_contact = live_do_not_contact(config)
+    seen: set[str] = set()
+    batch: list[dict] = []
+    try:
+        for row in rows:
+            biz = business_from_google_maps_row(row)
+            if biz is None:
+                continue
+            report.found += 1
+            if is_junk(biz.domain, biz.raw_title or biz.name):
+                report.junk += 1
+                continue
+            if do_not_contact_domain_match(biz.domain, do_not_contact):
+                report.excluded += 1
+                continue
+            ident = biz.identity()
+            if not ident:
+                continue
+            if ident in seen:
+                report.known_companies += 1
+                continue
+            seen.add(ident)
+            query = DiscoveryQuery(term=biz.category, location=biz.location)
+            company_id, is_new = await _upsert(state, biz, query)
+            if is_new:
+                report.new_companies += 1
+            else:
+                report.known_companies += 1
+            batch.extend(_observations(biz, company_id, confirmed, report.run_id))
+        if batch:
+            report.observations += await state.add_observations(
+                batch, run_id=report.run_id)
+        report.queries_succeeded = 1
+        await state.finish_run(report.run_id, status="completed",
+                               records=report.new_companies + report.known_companies,
+                               cost_usd=0.0)
+    except Exception as e:
+        report.errors.append(str(e))
+        await state.finish_run(report.run_id, status="failed",
+                               records=report.new_companies, error=str(e))
+    return report
+
+
 PROVIDERS: dict[str, DiscoveryProvider] = {
     p.key: p for p in (
         OpenStreetMap(),
+        GoogleMapsScraper(),
         TinyFish(),
         DataForSEOListings(),
         DataForSEOSerp(),
