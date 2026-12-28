@@ -12,6 +12,7 @@ the moment it changes.
                           a contact form alone is 5
     buying signal     25  an open role matching icp.hiring_signals
                           (5 for a careers page with no matching role)
+    established       +5  rated 4.0+ or 10+ reviews (a real, active business)
 
 A company on the do-not-contact list scores 0.
 """
@@ -24,8 +25,15 @@ from sellbird.collectors.people import title_matches
 from sellbird.gate import do_not_contact_match
 
 SECTOR, DECISION_MAKER, REACHABLE, BUYING = 20, 30, 25, 25
+ESTABLISHED = 5
 EMAIL_POINTS = {"verified": 25, "risky": 12, "guess": 5}
 DEAD_STATUSES = {"lost", "opted_out"}
+
+
+def _obs_number(observations: list[dict], code: str) -> float | None:
+    values = [o.get("value_num") for o in observations
+              if o.get("signal_code") == code and o.get("value_num") is not None]
+    return max(values) if values else None
 
 
 def _hiring_terms(icp) -> list[str]:
@@ -114,6 +122,22 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
     elif roles:
         score += 5
         reasons.append("careers page, no matching role")
+
+    rating = company.get("rating")
+    if rating is None:
+        rating = _obs_number(observations, "REVIEW_RATING")
+    reviews = company.get("review_count")
+    if reviews is None:
+        reviews = _obs_number(observations, "REVIEW_COUNT")
+    if (rating is not None and rating >= 4.0) or (reviews or 0) >= 10:
+        score += ESTABLISHED
+        bits = []
+        if rating is not None:
+            bits.append(f"{rating:g}★")
+        if reviews is not None:
+            bits.append(f"{int(reviews)} reviews")
+        reasons.append("established business (" + ", ".join(bits) + ")"
+                       if bits else "established business")
 
     return min(score, 100), reasons
 
