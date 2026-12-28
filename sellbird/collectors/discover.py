@@ -1973,6 +1973,8 @@ class DiscoveryReport:
     run_id: str = ""
     errors: list[str] = field(default_factory=list)
     stopped: str = ""
+    grid_cell_km: float = 0.0
+    resumed: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -1988,6 +1990,8 @@ class DiscoveryReport:
             "observations": self.observations,
             "run_id": self.run_id, "errors": self.errors,
             "stopped": self.stopped,
+            "grid_cell_km": self.grid_cell_km,
+            "resumed": self.resumed,
         }
 
 
@@ -2132,6 +2136,54 @@ def build_queries(config, cities: list[str] | None = None,
     ]
 
 
+def grid_queries(queries: list[DiscoveryQuery], cell_km: float) -> list[DiscoveryQuery]:
+    """Split each radius search into square cells of ``cell_km``.
+
+    Listings providers cap results per search (~100-120). One query for a
+    40 km circle therefore drops most businesses in a dense city. Like
+    google-maps-scraper's -grid-bbox, cover the circle's bounding box with
+    cells no wider than ``cell_km`` and search each cell from its centre,
+    with a radius that reaches the corners of the cell.
+    """
+    if not cell_km or cell_km <= 0:
+        return list(queries)
+    out: list[DiscoveryQuery] = []
+    for query in queries:
+        parts = (query.coordinate or "").split(",")
+        if len(parts) < 2 or not parts[0].strip() or not parts[1].strip():
+            out.append(query)
+            continue
+        try:
+            lat, lng = float(parts[0]), float(parts[1])
+            radius = float(parts[2]) if len(parts) > 2 and parts[2].strip() else 40.0
+        except ValueError:
+            out.append(query)
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lng) and math.isfinite(radius)) \
+                or radius <= cell_km or radius <= 0:
+            out.append(query)
+            continue
+        lat_km = 111.32
+        lng_km = 111.32 * max(math.cos(math.radians(lat)), 1e-6)
+        dlat = radius / lat_km
+        dlng = radius / lng_km
+        cells = max(1, math.ceil((2 * radius) / cell_km))
+        step_lat = (2 * dlat) / cells
+        step_lng = (2 * dlng) / cells
+        cell_radius = cell_km * math.sqrt(2) / 2.0
+        for i in range(cells):
+            clat = (lat - dlat) + (i + 0.5) * step_lat
+            for j in range(cells):
+                clng = (lng - dlng) + (j + 0.5) * step_lng
+                dx = (clng - lng) * lng_km
+                dy = (clat - lat) * lat_km
+                if math.hypot(dx, dy) > radius + cell_radius:
+                    continue
+                out.append(replace(query, coordinate=(
+                    f"{clat:.5f},{clng:.5f},{cell_radius:.2f}")))
+    return out
+
+
 def estimate_cost(provider_key: str, queries: list[DiscoveryQuery]) -> float:
     """Projected spend. Always call this before a run — and print it."""
     provider = PROVIDERS.get(provider_key)
@@ -2145,12 +2197,19 @@ async def run_discovery(
     queries: list[DiscoveryQuery] | None = None,
     max_spend: float = 1.0,
     dry_run: bool = False,
+    grid_cell_km: float = 0.0,
+    resume: bool = False,
 ) -> DiscoveryReport:
     """Discover businesses and record what was learned about them.
 
     ``dry_run`` estimates and returns without calling anything. Run it first,
     every time: the first small trial is what exposes the data-quality
     problems that would otherwise poison every market you scale to.
+
+    ``grid_cell_km`` splits each radius query into cells of that size for
+    listings providers (more queries, far better coverage). ``resume`` picks
+    up the newest unfinished plan for the provider from the query ledger
+    instead of starting over.
     """
     from sellbird.config import live_do_not_contact, load_env
     from sellbird.gate import do_not_contact_domain_match
@@ -2160,10 +2219,27 @@ async def run_discovery(
     if provider is None:
         raise ValueError(f"unknown discovery provider: {provider_key!r}")
 
-    queries = queries or build_queries(config)
-    if provider.needs_coordinates:
-        queries = await resolve_coordinates(state, queries)
-    report = DiscoveryReport(provider=provider_key, queries=len(queries))
+    resumed = await state.resumable_discovery_queries(provider_key) if resume else None
+    if resumed:
+        queries = [
+            DiscoveryQuery(term=r["term"], location=r["location"],
+                           coordinate=r["coordinate"], depth=int(r["depth"] or 30),
+                           limit=int(r["limit_n"] or 100), preset=r["preset"])
+            for r in resumed["queries"]
+        ]
+        row_ids = [r["id"] for r in resumed["queries"]]
+    else:
+        queries = queries or build_queries(config)
+        if provider.needs_coordinates:
+            queries = await resolve_coordinates(state, queries)
+        if grid_cell_km and grid_cell_km > 0 and provider.kind == "listings":
+            queries = grid_queries(queries, float(grid_cell_km))
+        row_ids = []
+    report = DiscoveryReport(
+        provider=provider_key, queries=len(queries),
+        grid_cell_km=0.0 if resumed else float(grid_cell_km or 0.0),
+        resumed=bool(resumed),
+    )
     report.estimated_cost = provider.estimate(queries)
 
     if dry_run:
@@ -2195,10 +2271,15 @@ async def run_discovery(
         report.stopped = "no confirmed signals"
         return report
 
-    report.run_id = await state.start_run(
-        "discover", provider=provider_key,
-        params={"queries": len(queries), "estimate": report.estimated_cost},
-    )
+    if resumed:
+        report.run_id = resumed["run_id"]
+    else:
+        report.run_id = await state.start_run(
+            "discover", provider=provider_key,
+            params={"queries": len(queries), "estimate": report.estimated_cost,
+                    "grid_cell_km": report.grid_cell_km},
+        )
+        row_ids = await state.save_discovery_queries(report.run_id, provider_key, queries)
 
     # Resolved once per run, not per result: the list may live in a file, and
     # re-reading it a few hundred times would turn a config lookup into I/O
@@ -2214,6 +2295,7 @@ async def run_discovery(
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             for i, query in enumerate(queries):
+                row_id = row_ids[i] if i < len(row_ids) else None
                 # The kill switch is read between batches, not once at the
                 # top: a long run has to be stoppable while it is running.
                 if await state.get_setting("discovery_paused"):
@@ -2243,6 +2325,8 @@ async def run_discovery(
                     logger.warning("discover: %s failed on %r: %s",
                                    provider_key, query.keyword(), e)
                     report.errors.append(f"{query.keyword()}: {e}")
+                    if row_id is not None:
+                        await state.mark_discovery_query(row_id, "failed", 0, str(e))
                     continue
                 finally:
                     report.actual_cost += provider.last_cost
@@ -2331,9 +2415,21 @@ async def run_discovery(
                         batch, run_id=report.run_id)
                 if provider.stop_reason:
                     report.stopped = provider.stop_reason
+                    if row_id is not None:
+                        await state.mark_discovery_query(
+                            row_id, "failed", len(found), provider.stop_reason)
                     break
+                if row_id is not None:
+                    await state.mark_discovery_query(row_id, "done", len(found))
 
-        await state.finish_run(report.run_id, status="completed",
+        status = "completed"
+        if row_ids:
+            # "partial" means the run stopped with queries never attempted.
+            # A query that was tried and failed is "completed" (the failure is
+            # recorded on its row, and --resume still retries failed rows).
+            if await state.count_discovery_queries(report.run_id, statuses=("pending",)):
+                status = "partial"
+        await state.finish_run(report.run_id, status=status,
                                records=report.new_companies + report.known_companies,
                                cost_usd=report.actual_cost)
     except Exception as e:

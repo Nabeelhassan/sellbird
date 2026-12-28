@@ -43,6 +43,11 @@ icp:
   # "Head of Growth" is shopping for growth tooling). Used for careers-page
   # scanning and job-board discovery. Empty = fall back to titles above.
   hiring_signals: []
+  # Split each city's radius search into square cells of this many km for
+  # listings providers (OSM, Google Maps, DataForSEO/Scavio listings). The
+  # provider caps one search at ~100-120 results, so a single city query
+  # misses most of a dense city. 0 = off. 5-10 km is usually right.
+  # grid_cell_km: 10
 
 channels:
   email:

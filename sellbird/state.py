@@ -3121,6 +3121,72 @@ class StateManager:
             ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
 
+    # ── Discovery query ledger (resumable discovery runs) ──
+
+    async def save_discovery_queries(self, run_id: str, provider: str, queries) -> list[int]:
+        """Persist the query plan for a run; returns the row ids in query order."""
+        rows = [
+            (run_id, provider, i, q.term, q.location, q.coordinate, int(q.depth),
+             int(q.limit), q.preset)
+            for i, q in enumerate(queries)
+        ]
+        async with self._connect() as db:
+            await db.executemany(
+                "INSERT INTO discovery_queries "
+                "(run_id, provider, seq, term, location, coordinate, depth, limit_n, preset) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            await db.commit()
+            async with db.execute(
+                "SELECT id FROM discovery_queries WHERE run_id = ? ORDER BY seq", (run_id,)
+            ) as cursor:
+                return [r[0] for r in await cursor.fetchall()]
+
+    async def mark_discovery_query(self, row_id: int, status: str, found: int = 0,
+                                   error: str = ""):
+        async with self._connect() as db:
+            await db.execute(
+                "UPDATE discovery_queries SET status = ?, found = ?, error = ?, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, int(found), (error or "")[:300], int(row_id)),
+            )
+            await db.commit()
+
+    async def count_discovery_queries(self, run_id: str,
+                                      statuses: tuple[str, ...] = ("pending", "failed")) -> int:
+        marks = ",".join("?" for _ in statuses)
+        async with self._connect() as db:
+            async with db.execute(
+                f"SELECT COUNT(*) FROM discovery_queries WHERE run_id = ? AND status IN ({marks})",
+                (run_id, *statuses),
+            ) as cursor:
+                return int((await cursor.fetchone())[0])
+
+    async def resumable_discovery_queries(self, provider: str) -> dict | None:
+        """The newest discovery plan for ``provider`` that still has unfinished
+        queries, as {run_id, queries: [pending/failed rows], total}."""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT run_id FROM discovery_queries "
+                "WHERE provider = ? AND status IN ('pending', 'failed') "
+                "ORDER BY id DESC LIMIT 1",
+                (provider,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return None
+            run_id = row["run_id"]
+            async with db.execute(
+                "SELECT * FROM discovery_queries WHERE run_id = ? ORDER BY seq", (run_id,)
+            ) as cursor:
+                rows = [dict(r) for r in await cursor.fetchall()]
+        unfinished = [r for r in rows if r["status"] in ("pending", "failed")]
+        if not unfinished:
+            return None
+        return {"run_id": run_id, "queries": unfinished, "total": len(rows)}
+
     # ── Settings (operational flags: kill switch, counters) ──
 
     FOOTER_HISTORY_KEY = "compliance_footer_history"

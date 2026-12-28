@@ -37,6 +37,10 @@ sequence, so Claude calls and sends go to the best matches first.
 
 `max_daily_claude_percent` caps whichever subscription `brain.provider` uses (the name predates Codex support).
 
+`icp.grid_cell_km` (or `sellbird discover --grid-cell-km 10`) splits each city's radius search into cells of that size for listings providers, so the provider's per-search result cap does not hide most of a dense city. `0` disables it.
+
+`GOOGLE_MAPS_SCRAPER_BIN` in `.env` points at the [google-maps-scraper](https://github.com/gosom/google-maps-scraper) binary for the free `google_maps` discovery provider.
+
 If `sellbird.local.yaml` exists it wins. It's gitignored, so a fork can carry real product configuration while the tracked `sellbird.yaml` stays a template — nobody publishes their positioning and pricing by accident.
 
 ### Commands

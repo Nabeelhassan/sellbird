@@ -148,6 +148,9 @@ sellbird signals --confirm free
 
 # 5. Find businesses. The default source is free and needs no account.
 sellbird discover
+#    More coverage: --grid-cell-km 10 (tile each city), --provider google_maps
+#    (free Google Maps via google-maps-scraper), --resume (finish an interrupted
+#    run), or --import-file results.jsonl (bring a scraper export straight in).
 
 # 6. Open the dashboard and start the loop.
 sellbird dashboard          # prints a private link to http://127.0.0.1:5555

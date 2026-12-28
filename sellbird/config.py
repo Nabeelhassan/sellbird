@@ -84,6 +84,10 @@ class ICPConfig(BaseModel):
     # Each variant runs in every city alongside the industry itself, so the
     # estimate grows with it. Empty → each industry is its own one search.
     keyword_variants: dict[str, list[str]] = {}
+    # Split each radius search into square cells of this many km for listings
+    # providers. Listings answers cap out around 100-120 results, so a single
+    # 40 km query misses most of a dense city. 0 disables the grid.
+    grid_cell_km: float = 0.0
 
 
 class WarmupConfig(BaseModel):

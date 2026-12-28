@@ -62,6 +62,7 @@ sellbird discover               # go
 | Source | Cost | Free tier | Best for |
 |---|---|---|---|
 | **OpenStreetMap** *(default)* | free | unlimited, no account | Trying the whole pipeline before paying anyone. Coverage is thin for businesses without a storefront: OSM maps premises, so whole trades are barely present (under 2,000 roofers and under 2,300 plumbers in the entire US). Sellbird says so in the UI rather than quietly under-delivering. |
+| **Google Maps (google-maps-scraper)** | free | self-hosted, no key | Free Google Maps listings through the MIT `google-maps-scraper` binary in fast mode: phone, website, category, address, rating, reviews and coordinates. Needs `GOOGLE_MAPS_SCRAPER_BIN` in `.env`; scraping Maps can be blocked, so keep it to small runs. `sellbird discover --import-file out.jsonl` imports a CSV/JSONL export from its Docker image instead. |
 | **TinyFish** | free | 30 searches a minute, 500 an hour, no card | Finding businesses by phrase (including the startup and hiring presets) at no cost. Records no search rank: its ordering isn't Google's and it takes no location, so use Serper or DataForSEO SERP for rank signals. |
 | **DataForSEO Business Listings** | $0.372 / 1,000 | $1 credit | Local trades, clinics, contractors. Phone, domain, rating, claimed status — and it can filter for businesses with **no website at all**. |
 | **DataForSEO SERP** | $0.006 / search at depth 30 (Live, $0.002 per 10 results) | $1 credit + free sandbox | Organic rank as the buying signal, plus who holds the local 3-pack, searched from the city centre. |
@@ -114,7 +115,20 @@ are left out of the search, since a board page names a board, not a website
 to profile. Confirm `HIRING_ROLE` and profiling reads the board their site links
 to and records the role; the search hit alone records nothing.
 
+**Using the free Google Maps provider.** Download a release binary from [gosom/google-maps-scraper](https://github.com/gosom/google-maps-scraper/releases) (or build it with Go), put it on your `PATH` or set `GOOGLE_MAPS_SCRAPER_BIN=/path/to/google-maps-scraper` in `.env`, then:
+
+```bash
+sellbird discover --provider google_maps --city "Austin, TX" --estimate
+sellbird discover --provider google_maps --city "Austin, TX" --grid-cell-km 10
+```
+
+Without the binary, run it with Docker and bring the output in: `sellbird discover --import-file results.jsonl` (or `.csv`).
+
 Cities geocode themselves (cached forever, one lookup each). Directories, aggregators and institutions are filtered by pattern, not a blocklist — `en.wikipedia.org` and `biz.yelp.com` never make it in.
+
+**Coverage and resuming.** Listings providers cap one search at about 100–120 results, so a single 40 km city query drops most of a dense city. `--grid-cell-km 10` (or `icp.grid_cell_km`) splits each radius query into square cells and searches each cell from its centre; the estimate and query count grow accordingly. Every discovery plan is written to a query ledger as it runs, so `sellbird discover --resume` continues the newest unfinished run (pending or failed queries) instead of starting over. Discovered companies keep their address, coordinates, rating and review count; the company fit score gives an established business (4.0★+ or 10+ reviews) a small bonus.
+
+Google Maps rows can also be brought in offline: `sellbird discover --import-file results.jsonl` (or `.csv`) applies the same junk filter, do-not-contact list, dedupe and observations as a live run.
 
 > **Depth 20–30, not 100.** Google removed 100-results-per-page in September 2025, so depth 100 is now billed as ten pages nearly everywhere. Below rank 30 it is mostly directories anyway.
 

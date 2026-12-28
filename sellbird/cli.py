@@ -628,10 +628,18 @@ def cmd_discover(args):
     from sellbird.state import StateManager
     from sellbird.config import load_config, load_env
     from sellbird.collectors.discover import (
-        PROVIDERS, build_queries, preset_problem, provider_menu, run_discovery,
+        DEFAULT_PROVIDER, PROVIDERS, build_queries, import_google_maps_file,
+        preset_problem, provider_menu, run_discovery,
     )
 
     async def _discover():
+        if not getattr(args, "import_file", "") and not getattr(args, "provider", ""):
+            # No --provider: use the provider saved from the dashboard's
+            # selection, else the built-in default (osm).
+            saved = StateManager()
+            await saved.init_db()
+            args.provider = (await saved.get_setting("discovery_provider")
+                             or DEFAULT_PROVIDER)
         if args.providers:
             print("\n  Discovery providers")
             print("  " + "=" * 68)
@@ -675,6 +683,27 @@ def cmd_discover(args):
         config = load_config()
         state = StateManager()
         await state.init_db()
+        grid_arg = getattr(args, "grid_cell_km", None)
+        grid_cell_km = (grid_arg if grid_arg is not None
+                        else float(getattr(config.icp, "grid_cell_km", 0) or 0))
+        resume = bool(getattr(args, "resume", False))
+        import_file = getattr(args, "import_file", "") or ""
+
+        if import_file:
+            report = await import_google_maps_file(state, config, import_file)
+            r = report.as_dict()
+            print(f"\n  IMPORT — {r['found']} rows read, {r['new_companies']} new companies, "
+                  f"{r['known_companies']} already known, {r['junk']} junk filtered, "
+                  f"{r['observations']} observations")
+            for err in report.errors[:5]:
+                print(f"    ! {err}")
+            if not args.no_profile and r["new_companies"]:
+                from sellbird.pipeline import run_profile_stage
+                companies, observations, _ = await run_profile_stage(
+                    state, limit=200, config=config)
+                print(f"\n  PROFILE — {companies} sites read, "
+                      f"{observations} observations  (free)")
+            return
 
         # Semicolons, not commas: "Denver, CO" is one city, not two.
         cities = [c.strip() for c in args.city.split(";") if c.strip()] or None
@@ -686,14 +715,40 @@ def cmd_discover(args):
         queries = build_queries(config, cities=cities,
                                 depth=args.depth, limit=args.limit, preset=preset)
 
-        report = await run_discovery(state, config, args.provider, queries,
-                                     max_spend=args.max_spend, dry_run=True)
-        print(f"\n  {len(queries)} queries via {PROVIDERS[args.provider].label}")
-        for q in queries[:8]:
-            print(f"    - {q.keyword()}" + ("" if q.coordinate else
-                  "   (no coordinates — add icp.geo_coordinates for radius search)"))
-        if len(queries) > 8:
-            print(f"    ... and {len(queries) - 8} more")
+        plan = await state.resumable_discovery_queries(args.provider) if resume else None
+        if plan:
+            report = await run_discovery(state, config, args.provider, queries,
+                                         max_spend=args.max_spend, dry_run=True,
+                                         resume=True)
+            print(f"\n  Resuming {len(plan['queries'])} unfinished of {plan['total']} "
+                  f"queries via {PROVIDERS[args.provider].label} (run {plan['run_id']})")
+            for row in plan["queries"][:8]:
+                label = f"{row['term']} {row['location']}".strip()
+                print(f"    - {label}" + ("" if row["coordinate"] else
+                      "   (no coordinates — add icp.geo_coordinates for radius search)"))
+            if len(plan["queries"]) > 8:
+                print(f"    ... and {len(plan['queries']) - 8} more")
+        else:
+            report = await run_discovery(state, config, args.provider, queries,
+                                         max_spend=args.max_spend, dry_run=True,
+                                         grid_cell_km=grid_cell_km)
+            print(f"\n  {len(queries)} configured queries via {PROVIDERS[args.provider].label}"
+                  + (f" (grid: {grid_cell_km:g} km cells)" if grid_cell_km and
+                     PROVIDERS[args.provider].kind == "listings" else ""))
+            for q in queries[:8]:
+                print(f"    - {q.keyword()}" + ("" if q.coordinate else
+                      "   (no coordinates — add icp.geo_coordinates for radius search)"))
+            if len(queries) > 8:
+                print(f"    ... and {len(queries) - 8} more")
+            if grid_cell_km and PROVIDERS[args.provider].kind == "listings":
+                print(f"  With the grid each radius search expands to cells of "
+                      f"{grid_cell_km:g} km — see the count and estimate below.")
+                expanded = await run_discovery(state, config, args.provider, queries,
+                                               max_spend=args.max_spend, dry_run=True,
+                                               grid_cell_km=grid_cell_km)
+                print(f"  After grid: {expanded.queries} queries, "
+                      f"estimated ${expanded.estimated_cost:.4f}")
+                report = expanded
         print(f"\n  Estimated cost: ${report.estimated_cost:.4f}"
               f"   (cap: ${args.max_spend:.2f})")
 
@@ -707,11 +762,14 @@ def cmd_discover(args):
         result = await run_prospecting(
             state, config, args.provider, queries,
             max_spend=args.max_spend, profile=not args.no_profile,
+            grid_cell_km=grid_cell_km, resume=resume,
         )
         r = result.discover or {}
         ran = r.get("queries_ran", 0)
-        print(f"  DISCOVER — {r.get('found', 0)} results across "
-              f"{ran} of {r.get('queries', 0)} queries")
+        print(f"\n  DISCOVER — {r.get('found', 0)} results across "
+              f"{ran} of {r.get('queries', 0)} queries"
+              + (" (resumed)" if r.get("resumed") else "")
+              + (f" (grid: {r.get('grid_cell_km'):g} km)" if r.get("grid_cell_km") else ""))
         print(f"    {r.get('new_companies', 0)} new companies, "
               f"{r.get('known_companies', 0)} already known")
         print(f"    {r.get('junk', 0)} filtered out as directories/aggregators")
@@ -1439,8 +1497,9 @@ def main():
 
     # sellbird sending pause|resume|status
     sub = subparsers.add_parser("discover", help="Find businesses matching your ICP")
-    sub.add_argument("--provider", default="osm",
-                     help="Discovery provider (default: osm — free, no account)")
+    sub.add_argument("--provider", default="",
+                     help="Discovery provider (default: the one saved from the "
+                          "dashboard's Discover tab, else osm)")
     sub.add_argument("--providers", action="store_true",
                      help="List every provider with cost and setup, then exit")
     sub.add_argument("--estimate", action="store_true",
@@ -1465,6 +1524,16 @@ def main():
                           "funding: companies announcing a raise on their own site in the last 18 months")
     sub.add_argument("--no-profile", action="store_true",
                      help="Don't profile what was found (profiling is free)")
+    sub.add_argument("--grid-cell-km", type=float, default=None,
+                     help="Split each city radius into cells of this many km for "
+                          "listings providers (0 = off; default: icp.grid_cell_km). "
+                          "Covers what the per-search result cap would miss.")
+    sub.add_argument("--resume", action="store_true",
+                     help="Continue the newest unfinished discovery plan for this "
+                          "provider instead of starting over")
+    sub.add_argument("--import-file", default="",
+                     help="Import a google-maps-scraper JSONL/CSV export into "
+                          "companies instead of querying a provider")
     sub.set_defaults(func=cmd_discover)
 
     sub = subparsers.add_parser(
