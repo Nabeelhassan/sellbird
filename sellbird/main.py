@@ -136,11 +136,16 @@ def _new_counts(summary: dict) -> tuple[int, int]:
     return new, writable
 
 
-def unusable_backlog_notice(summary: dict) -> str:
-    """Why Sellbird paused prospecting for the day, or ""."""
+def unusable_backlog_notice(summary: dict, backlog_limit: int | None = None) -> str:
+    """Why Sellbird paused prospecting for the day, or "".
+
+    ``backlog_limit`` comes from ``usage.prospect_backlog``; None keeps the
+    default. 0 disables the pause entirely.
+    """
     _, writable = _new_counts(summary)
+    limit = PROSPECT_BACKLOG if backlog_limit is None else backlog_limit
     recent = summary.get("recent_unusable_prospects", 0) or 0
-    if writable or recent < PROSPECT_BACKLOG:
+    if writable or limit <= 0 or recent < limit:
         return ""
     return (
         f"Sellbird found {recent} prospects in the last day, but none has a verified "
@@ -197,9 +202,11 @@ async def decide_next_action(
         action, reason = "send_campaign", f"{draft_campaigns} draft campaign(s) ready to deploy"
     elif writable > 0:
         action, reason = "write_campaign", f"{writable} new prospect(s) with no drafts ready"
-    elif unusable_backlog_notice(summary):
+    elif unusable_backlog_notice(
+            summary, getattr(getattr(config, "usage", None), "prospect_backlog", None)):
         action, reason = "idle", "a day's worth of prospects with no usable email"
-        logger.warning(unusable_backlog_notice(summary))
+        logger.warning(unusable_backlog_notice(
+            summary, getattr(getattr(config, "usage", None), "prospect_backlog", None)))
     else:
         action, reason = "prospect", f"{new_prospects} new prospect(s), none ready to write for"
 

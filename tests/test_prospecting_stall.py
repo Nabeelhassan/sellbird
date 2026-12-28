@@ -124,6 +124,21 @@ async def test_a_deliverable_prospect_is_still_written_for(state):
 
 
 @pytest.mark.asyncio
+async def test_prospect_backlog_zero_disables_the_pause(state):
+    from sellbird.main import unusable_backlog_notice
+    for n in range(25):
+        await add(state, n, f"p{n}@co{n}.test", "guess")
+    summary = await state.get_state_summary()
+    assert unusable_backlog_notice(summary) != ""
+    assert unusable_backlog_notice(summary, 0) == ""
+    config = SimpleNamespace(
+        channels=SimpleNamespace(email=SimpleNamespace(provider="gmail", require_approval=True)),
+        usage=SimpleNamespace(prospect_backlog=0),
+    )
+    assert await decide_next_action(None, state, config, summary=summary) == "prospect"
+
+
+@pytest.mark.asyncio
 async def test_a_summary_without_the_new_count_keeps_the_old_rule():
     # Callers that build their own summary (older tests, scripts) still work.
     summary = {"prospects": {"new": 3}, "draft_campaigns": 0, "open_conversations": 0}

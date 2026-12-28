@@ -679,6 +679,10 @@ class QuietHoursConfig(BaseModel):
 class UsageConfig(BaseModel):
     max_daily_claude_percent: float = 80.0
     heartbeat_interval_minutes: int = 15
+    # Pause prospecting for the day once this many prospects found in the last
+    # 24 hours have no usable email (no verifier, or all guesses). 0 disables
+    # the pause, so the list keeps growing for manual/raw-list use.
+    prospect_backlog: int = 20
     quiet_hours: QuietHoursConfig = QuietHoursConfig()
 
     @field_validator("max_daily_claude_percent")
@@ -695,8 +699,15 @@ class UsageConfig(BaseModel):
             raise ValueError("heartbeat_interval_minutes must be at least 1")
         return v
 
+    @field_validator("prospect_backlog")
+    @classmethod
+    def _valid_backlog(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("prospect_backlog must be 0 (never pause) or more")
+        return v
 
-BRAIN_PROVIDERS = ("claude", "codex")
+
+BRAIN_PROVIDERS = ("claude", "codex", "commandcode")
 CODEX_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 
 # Model names are passed to a CLI, so they must look like a model name and

@@ -260,7 +260,8 @@ def cmd_status(args):
             # when people run it. The --check path reports config errors.
             notice = address_notice = ""
         from sellbird.main import unusable_backlog_notice
-        backlog = unusable_backlog_notice(summary)
+        backlog = unusable_backlog_notice(
+            summary, getattr(getattr(loaded, "usage", None), "prospect_backlog", None))
         if backlog:
             print("  Prospecting:          PAUSED")
             print(textwrap.fill(backlog, width=72, initial_indent="                        ",
