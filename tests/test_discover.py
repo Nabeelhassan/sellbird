@@ -1770,3 +1770,25 @@ async def test_osm_maps_food_and_drink_terms():
     assert provider._tags("esnaf lokantası") == ["amenity=restaurant"]
     assert provider._tags("meyhane") == ["amenity=restaurant", "amenity=bar"]
     assert provider._tags("kafe") == ["amenity=cafe"]
+
+
+@pytest.mark.asyncio
+async def test_osm_maps_english_aliases_and_new_categories():
+    provider = D.OpenStreetMap()
+    # English aliases for terms that previously only had Spanish trigger words
+    assert provider._tags("Family pharmacy") == ["amenity=pharmacy"]
+    assert provider._tags("Tax accountant") == ["office=tax_advisor"]
+    assert provider._tags("Bakery") == ["shop=bakery"]
+    assert provider._tags("Clothing store") == ["shop=clothes"]
+    # New categories useful to a web/software agency
+    assert provider._tags("Dental clinic") == ["amenity=clinic", "amenity=doctors"]
+    assert provider._tags("Car repair shop") == ["shop=car_repair"]
+    assert provider._tags("Real estate agency") == ["office=estate_agent"]
+    assert provider._tags("Software company") == ["office=it"]
+    assert provider._tags("Hotel") == ["tourism=hotel"]
+    assert provider._tags("Hair salon") == ["shop=hairdresser"]
+    # More specific keys must win over their own substrings
+    assert provider._tags("Electronics store") == ["shop=electronics", "shop=appliance"]
+    assert provider._tags("Barber shop") == ["shop=hairdresser"]
+    assert provider._tags("Italian restaurant") == ["amenity=restaurant"]
+    assert provider._tags("B2B SaaS") == []
