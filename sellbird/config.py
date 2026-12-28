@@ -708,14 +708,16 @@ class BrainConfig(BaseModel):
     """Which subscription Sellbird thinks with.
 
     ``claude`` (default) runs Claude Code headless on your Claude plan.
-    ``codex`` runs Codex on your ChatGPT plan. There is never an automatic
-    fallback between them, and an explicit ``model`` only affects Sellbird —
-    your own Claude Code / Codex settings are never read or changed.
+    ``codex`` runs Codex on your ChatGPT plan. ``commandcode`` runs Command
+    Code headless (``cmd -p``) on your Command Code plan. There is never an
+    automatic fallback between them, and an explicit ``model`` only affects
+    Sellbird — your own Claude Code / Codex / Command Code settings are never
+    read or changed.
     """
 
     provider: str = "claude"
     model: str = ""  # empty = the provider's own default
-    reasoning_effort: str = ""  # codex only; empty = model default
+    reasoning_effort: str = ""  # codex and commandcode; empty = model default
 
     @field_validator("provider", mode="before")
     @classmethod

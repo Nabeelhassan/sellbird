@@ -40,7 +40,7 @@ _NON_RETRYABLE_PATTERNS = (
 )
 
 
-PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex"}
+PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex", "commandcode": "Command Code"}
 
 # Settings key holding the brain's last health transition, for `sellbird
 # status` and the dashboard: {"provider", "status": "ok"|"paused", "reason",
@@ -51,6 +51,10 @@ BRAIN_STATUS_KEY = "brain_status"
 # CLI version, model choice, an unsafe Codex config layer). After one, the
 # Brain stops starting runtimes until something changes.
 _PERSISTENT_CODEX_KINDS = {"setup", "auth", "isolation"}
+# Command Code failures that repeat until the operator acts (login, CLI
+# install, a refused flag). After one, the Brain stops calling the CLI until
+# the executable changes or a later preflight succeeds.
+_PERSISTENT_COMMANDCODE_KINDS = {"setup", "auth", "permission"}
 # Re-check a paused provider at least this often even if nothing changed
 # on disk (e.g. a managed config layer was fixed).
 PROVIDER_RECHECK_SECONDS = 1800
@@ -113,6 +117,7 @@ class Brain:
         self.provider = self.config.provider
         self.model = self.config.model
         self.codex = None
+        self.commandcode = None
         # Whether the last think_json got no reply at all (an outage, logout,
         # rate limit or timeout), as opposed to a reply that wasn't valid
         # JSON. Callers that count model failures must not count outages.
@@ -130,6 +135,12 @@ class Brain:
                 model=self.model, reasoning_effort=self.config.reasoning_effort
             )
             self.quota = CodexQuotaClient(self.codex)
+        elif self.provider == "commandcode":
+            from sellbird.commandcode import CommandCodeClient, CommandCodeQuotaClient
+            self.commandcode = CommandCodeClient(
+                model=self.model, reasoning_effort=self.config.reasoning_effort
+            )
+            self.quota = CommandCodeQuotaClient()
         else:
             # Lazy import avoids a cycle (quota -> usage -> state).
             from sellbird.integrations.quota import QuotaClient
@@ -166,6 +177,8 @@ class Brain:
         PROVIDER_RECHECK_SECONDS, so a persistent problem doesn't start
         runtimes every heartbeat.
         """
+        if self.provider == "commandcode":
+            return await self._commandcode_preflight()
         if self.provider != "codex":
             return await self._claude_preflight()
         from sellbird.codex import CodexError
@@ -222,9 +235,27 @@ class Brain:
             await self._mark_available()
         return ""
 
+    async def _commandcode_preflight(self) -> str:
+        """Command Code: the installed CLI must support every flag this adapter
+        passes (``cmd --help`` only: no login check, no model call). Returns
+        "" or why calls are paused."""
+        from sellbird.commandcode import CommandCodeError, check_cli
+
+        try:
+            await asyncio.to_thread(check_cli)
+        except CommandCodeError as e:
+            await self._mark_unavailable(e)
+            return self.unavailable
+        if self.unavailable:
+            await self._mark_available()
+        return ""
+
     def _fingerprint(self):
         if self.provider == "codex":
             return self.codex.fingerprint()
+        if self.provider == "commandcode":
+            from sellbird.commandcode import fingerprint
+            return fingerprint()
         from sellbird.claude_runtime import fingerprint
         return fingerprint()
 
@@ -296,6 +327,11 @@ class Brain:
                                                timeout=timeout, agent=agent, task=task)
         if self.provider == "codex":
             return await self._think_codex(
+                prompt, session_id=session_id, timeout=timeout,
+                max_retries=max_retries, agent=agent, task=task,
+            )
+        if self.provider == "commandcode":
+            return await self._think_commandcode(
                 prompt, session_id=session_id, timeout=timeout,
                 max_retries=max_retries, agent=agent, task=task,
             )
@@ -529,6 +565,91 @@ class Brain:
             source="codex_app_server",
             provider="codex",
             **result.usage,
+        )
+
+    async def _think_commandcode(
+        self,
+        prompt: str,
+        session_id: str | None,
+        timeout: float,
+        max_retries: int,
+        agent: str,
+        task: str,
+    ) -> str:
+        """One headless Command Code call per attempt (see sellbird/commandcode.py)."""
+        from sellbird.commandcode import CommandCodeError
+
+        if self.paused_reason:
+            logger.debug(f"Command Code call skipped: {self.paused_reason}")
+            return ""
+        logger.debug(f"Brain call via Command Code (label={session_id})")
+        last_error = ""
+        for attempt in range(max_retries + 1):
+            if attempt > 0:
+                delay = RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                logger.info(
+                    f"Retrying brain call in {delay:.0f}s "
+                    f"(attempt {attempt + 1}/{max_retries + 1})..."
+                )
+                await asyncio.sleep(delay)
+            try:
+                result = await self.commandcode.run(
+                    prompt, timeout=timeout, skip_if=lambda: self.paused_reason)
+            except CommandCodeError as e:
+                if e.kind == "paused":
+                    logger.debug(f"Command Code call skipped: {e}")
+                    return ""
+                last_error = str(e)
+                if e.retryable:
+                    logger.warning(f"Command Code call failed: {e}")
+                    continue
+                logger.error(f"Command Code call failed: {e}")
+                if e.kind in _PERSISTENT_COMMANDCODE_KINDS:
+                    await self._mark_unavailable(e)
+                elif e.kind == "usage_limit":
+                    await self._start_usage_pause()
+                return ""
+            except Exception as e:
+                # Not expected (the adapter reports failures as CommandCodeError).
+                logger.error(f"Command Code call failed unexpectedly ({type(e).__name__}).")
+                return ""
+
+            try:
+                await self.state.increment_usage(provider="commandcode")
+            except Exception as e:
+                logger.warning(f"Failed to record usage counter: {e}")
+            try:
+                await self._record_commandcode_usage(
+                    result, agent=agent, task=task, label=session_id or "")
+            except Exception as e:
+                logger.warning(f"Failed to record usage event: {e}")
+            return result.text
+
+        logger.error(
+            f"Command Code call failed after {max_retries + 1} attempts. "
+            f"Last error: {str(last_error)[:200]}"
+        )
+        return ""
+
+    async def _record_commandcode_usage(self, result, agent: str, task: str, label: str):
+        """One usage row per Command Code call. A subscription plan isn't
+        billed per token here, so cost is recorded as 0."""
+        if not agent and label.startswith("sellbird-"):
+            agent = label[len("sellbird-"):].split("-")[0]
+        await self.state.record_usage_event(
+            agent=agent,
+            task=task or label,
+            session_id=result.session_id,
+            model=result.model,
+            duration_ms=result.duration_ms,
+            num_turns=1,
+            source="commandcode_result",
+            provider="commandcode",
+            input_tokens=result.usage.get("input_tokens", 0),
+            output_tokens=result.usage.get("output_tokens", 0),
+            cache_read_tokens=result.usage.get("cache_read_tokens", 0),
+            cache_creation_tokens=result.usage.get("cache_creation_tokens", 0),
+            cost_usd=0.0,
         )
 
     @staticmethod
