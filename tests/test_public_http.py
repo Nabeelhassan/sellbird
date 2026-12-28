@@ -285,3 +285,116 @@ async def test_real_website_callers_block_private_targets(caller, wire):
         from sellbird.trainer import FallbackCrawler
         assert await FallbackCrawler().crawl("http://127.0.0.1/", max_pages=1) == {}
     assert wire[0] == []
+
+
+def _chrome_connection_dropping_transport(seen):
+    def respond(request):
+        seen.append(request)
+        if "Chrome/" in request.headers.get("user-agent", ""):
+            raise httpx.RemoteProtocolError("Server disconnected", request=request)
+        return httpx.Response(200, text="<html><body><p>Hello training</p></body></html>",
+                              headers={"content-type": "text/html"})
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.asyncio
+async def test_trainer_crawler_retries_with_non_chrome_ua(monkeypatch, wire):
+    seen, _, _ = wire
+    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
+                        lambda **kwargs: _chrome_connection_dropping_transport(seen))
+    from sellbird.trainer import FallbackCrawler
+    pages = await FallbackCrawler().crawl("https://public.test/", max_pages=1)
+    assert "Hello training" in pages["https://public.test/"]
+    assert len({r.headers["user-agent"] for r in seen}) == 2
+
+
+@pytest.mark.asyncio
+async def test_profiler_retries_with_non_chrome_ua(monkeypatch, wire):
+    seen, _, _ = wire
+    monkeypatch.setattr(public_http.httpx, "AsyncHTTPTransport",
+                        lambda **kwargs: _chrome_connection_dropping_transport(seen))
+    from sellbird.collectors.profile import ProfileCollector
+    async with ProfileCollector(None) as collector:
+        html = await collector._get("https://public.test/")
+    assert "Hello training" in html
+    assert len({r.headers["user-agent"] for r in seen}) == 2
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_reads_gzip_encoded_pages():
+    import gzip
+
+    def handler(request):
+        return httpx.Response(200, content=gzip.compress(b'{"ok": true}'),
+                              headers={"content-encoding": "gzip",
+                                       "content-type": "application/json"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 follow_redirects=False) as client:
+        resp = await public_http.bounded_get(client, "https://public.test/")
+    assert resp is not None
+    assert resp.status_code == 200
+    assert resp.text == '{"ok": true}'
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_caps_response_size():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=b"x" * 2048))
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert await public_http.bounded_get(
+            client, "https://public.test/", max_bytes=1024) is None
+        resp = await public_http.bounded_get(
+            client, "https://public.test/", max_bytes=4096)
+    assert resp is not None and resp.status_code == 200 and len(resp.content) == 2048
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_keeps_redirects_on_site_and_blocks_downgrade():
+    def handler(request):
+        path = request.url.path
+        if path == "/start":
+            return httpx.Response(302, headers={"location": "/next"})
+        if path == "/next":
+            return httpx.Response(200, text="ok")
+        if path == "/offsite":
+            return httpx.Response(302, headers={"location": "https://other.test/"})
+        if path == "/downgrade":
+            return httpx.Response(302, headers={"location": "http://public.test/"})
+        if path == "/loop":
+            return httpx.Response(302, headers={"location": "/loop"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+        ok = await public_http.bounded_get(
+            client, "https://public.test/start", same_site="public.test")
+        assert ok is not None and ok.text == "ok"
+        same = await public_http.bounded_get(
+            client, "https://www.public.test/start", same_site="public.test")
+        assert same is not None and same.text == "ok"
+        assert await public_http.bounded_get(
+            client, "https://public.test/offsite", same_site="public.test") is None
+        assert await public_http.bounded_get(
+            client, "https://public.test/downgrade") is None
+        assert await public_http.bounded_get(
+            client, "https://public.test/loop", max_redirects=2) is None
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_drops_auth_headers_on_cross_host_redirect():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.host == "public.test":
+            return httpx.Response(302, headers={"location": "https://other.test/"})
+        return httpx.Response(200, text="ok")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 follow_redirects=False) as client:
+        resp = await public_http.bounded_get(
+            client, "https://public.test/start",
+            headers={"X-API-Key": "secret", "Accept": "application/json"})
+    assert resp is not None and resp.text == "ok"
+    assert "x-api-key" not in {k.lower() for k in seen[-1].headers}

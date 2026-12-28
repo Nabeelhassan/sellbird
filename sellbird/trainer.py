@@ -201,6 +201,17 @@ class CloudflareCrawler:
         return pages
 
 
+# The first is what most sites expect. Some WAF rules drop the connection
+# outright for Chrome user agents, so retry with a non-Chrome one before
+# giving up on the page.
+CRAWLER_USER_AGENTS = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7; rv:125.0) "
+    "Gecko/20100101 Firefox/125.0",
+)
+
+
 class FallbackCrawler:
     """Recursive HTTP crawler for when Cloudflare is not configured.
 
@@ -223,13 +234,7 @@ class FallbackCrawler:
 
         async with public_http_client(
             timeout=15,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/120.0.0.0 Safari/537.36"
-                )
-            },
+            headers={"User-Agent": CRAWLER_USER_AGENTS[0]},
         ) as client:
             while queue and len(pages) < max_pages:
                 url = queue.pop(0)
@@ -263,32 +268,34 @@ class FallbackCrawler:
         self, client: httpx.AsyncClient, url: str
     ) -> tuple[str, str]:
         """Fetch a page. Returns (raw_html, clean_text)."""
-        try:
-            resp = await client.get(url)
-            if resp.status_code != 200:
+        resp = None
+        for user_agent in CRAWLER_USER_AGENTS:
+            try:
+                resp = await client.get(url, headers={"User-Agent": user_agent})
+                break
+            except UnsafeURLError:
+                self.blocked = True
                 return "", ""
-
-            content_type = resp.headers.get("content-type", "")
-            if "text/html" not in content_type:
-                return "", ""
-
-            raw_html = resp.text
-            soup = BeautifulSoup(raw_html, "html.parser")
-
-            # Remove noise elements
-            for tag in soup(["script", "style", "nav", "footer", "noscript", "iframe"]):
-                tag.decompose()
-
-            text = soup.get_text(separator="\n", strip=True)
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            return raw_html, "\n".join(lines)
-
-        except UnsafeURLError:
-            self.blocked = True
+            except Exception as e:
+                logger.debug(f"Failed to fetch {url} as {user_agent}: {e}")
+                resp = None
+        if resp is None or resp.status_code != 200:
             return "", ""
-        except Exception as e:
-            logger.debug(f"Failed to fetch {url}: {e}")
+
+        content_type = resp.headers.get("content-type", "")
+        if "text/html" not in content_type:
             return "", ""
+
+        raw_html = resp.text
+        soup = BeautifulSoup(raw_html, "html.parser")
+
+        # Remove noise elements
+        for tag in soup(["script", "style", "nav", "footer", "noscript", "iframe"]):
+            tag.decompose()
+
+        text = soup.get_text(separator="\n", strip=True)
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return raw_html, "\n".join(lines)
 
     def _extract_links(self, html: str, base_url: str, domain: str) -> list[str]:
         """Extract all internal links from an HTML page."""

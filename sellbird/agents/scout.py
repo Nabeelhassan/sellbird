@@ -49,7 +49,7 @@ from sellbird.integrations.email_finder import (
 from sellbird.integrations.linkedin import LinkedInAutomation
 from sellbird.models.company import Company
 from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
-from sellbird.public_http import public_http_client
+from sellbird.public_http import bounded_get, public_http_client
 from sellbird.state import StateManager
 from sellbird.untrusted import UNTRUSTED_RULE, fence
 
@@ -318,22 +318,31 @@ class Scout:
         headers: dict | None = None,
         timeout: float = HTTP_TIMEOUT,
         retries: int = MAX_RETRIES,
+        same_site: str = "",
     ) -> httpx.Response | None:
         """Fetch a URL with retries, exponential backoff and jitter.
 
         Returns the Response on a usable 2xx, or None on exhausted retries,
-        block detection, or any transport error. Never raises.
+        block detection, an oversized page, or any transport error. Never
+        raises. GETs read at most 2 MiB (public_http.bounded_get); page
+        requests pass same_site so redirects cannot leave the company's site.
         """
         last_status = None
         for attempt in range(retries):
             try:
                 async with public_http_client(timeout=timeout) as client:
-                    resp = await client.request(
-                        method,
-                        url,
-                        json=json_body,
-                        headers=self._headers(headers),
-                    )
+                    if method == "GET" and json_body is None:
+                        resp = await bounded_get(
+                            client, url, headers=self._headers(headers),
+                            same_site=same_site,
+                        )
+                    else:
+                        resp = await client.request(
+                            method,
+                            url,
+                            json=json_body,
+                            headers=self._headers(headers),
+                        )
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 logger.debug(f"Fetch transport error ({url[:80]}): {e}")
                 resp = None
@@ -1115,7 +1124,8 @@ class Scout:
     async def _scrape_directory_page(self, url: str) -> list[dict]:
         """Scrape a directory/list page for company links."""
         companies = []
-        resp = await self._fetch(url, timeout=SCRAPE_TIMEOUT, retries=2)
+        resp = await self._fetch(url, timeout=SCRAPE_TIMEOUT, retries=2,
+                                 same_site=self._extract_domain(url))
         if resp is None:
             return []
 
@@ -1401,7 +1411,8 @@ Respond ONLY with the JSON array."""
             f"https://{domain}", f"https://www.{domain}",
             f"http://{domain}", f"http://www.{domain}",
         ):
-            resp = await self._fetch(base, timeout=SCRAPE_TIMEOUT, retries=retries)
+            resp = await self._fetch(base, timeout=SCRAPE_TIMEOUT, retries=retries,
+                                     same_site=domain)
             if resp is not None:
                 return base, resp
             if self.challenged(domain):
@@ -1518,7 +1529,8 @@ Respond ONLY with the JSON array."""
         if site.get("fetches", 0) >= MAX_SITE_FETCHES:
             return None
         site["fetches"] = site.get("fetches", 0) + 1
-        return await self._fetch(url, timeout=SCRAPE_TIMEOUT, retries=1)
+        return await self._fetch(url, timeout=SCRAPE_TIMEOUT, retries=1,
+                                 same_site=site.get("domain", ""))
 
     async def _scrape_team_page(self, domain: str) -> list[dict]:
         """The people a company's own site names, likeliest decision maker
@@ -1998,7 +2010,8 @@ Respond ONLY with the JSON array."""
 
         if not homepage_html:
             resp = await self._fetch(
-                f"https://{domain}", timeout=SCRAPE_TIMEOUT, retries=1
+                f"https://{domain}", timeout=SCRAPE_TIMEOUT, retries=1,
+                same_site=domain,
             )
             homepage_html = resp.text if resp is not None else ""
 
@@ -2044,7 +2057,8 @@ Respond ONLY with the JSON array."""
 
         for path in self._CAREERS_PATHS:
             resp = await self._fetch(
-                f"https://{domain}{path}", timeout=SCRAPE_TIMEOUT, retries=1
+                f"https://{domain}{path}", timeout=SCRAPE_TIMEOUT, retries=1,
+                same_site=domain,
             )
             if resp is None:
                 continue
@@ -2093,7 +2107,8 @@ Respond ONLY with the JSON array."""
         for tld in (".com", ".io", ".co"):
             domain = f"{name}{tld}"
             resp = await self._fetch(
-                f"https://{domain}", method="HEAD", timeout=6, retries=1
+                f"https://{domain}", method="HEAD", timeout=6, retries=1,
+                same_site=domain,
             )
             if resp is not None and resp.status_code < 400:
                 return domain

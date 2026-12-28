@@ -11,8 +11,15 @@ import asyncio
 import ipaddress
 import socket
 from time import monotonic
+from urllib.parse import urljoin, urlparse
 
 import httpx
+
+# Read at most this much from one untrusted page (google-maps-scraper uses
+# the same 2 MiB envelope), and follow only a few redirects.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 class UnsafeURLError(httpx.RequestError):
@@ -125,3 +132,89 @@ def public_http_client(
         transport=PublicHTTPTransport(), trust_env=False,
         timeout=timeout, headers=headers, follow_redirects=True, max_redirects=10,
     )
+
+
+def _same_site(host: str, site: str) -> bool:
+    def norm(value: str) -> str:
+        return (value or "").lower().rstrip(".").removeprefix("www.")
+    host, site = norm(host), norm(site)
+    return bool(site) and (host == site or host.endswith("." + site))
+
+
+async def bounded_get(client: httpx.AsyncClient, url: str, *,
+                      headers: dict | None = None,
+                      max_bytes: int = MAX_RESPONSE_BYTES,
+                      same_site: str = "",
+                      max_redirects: int = MAX_REDIRECTS) -> httpx.Response | None:
+    """GET a page with a size cap, manual redirects and an optional same-site
+    boundary, on top of the public-IP transport.
+
+    Returns the final response (body at most ``max_bytes``), or None when the
+    page is too large, redirects too often, downgrades HTTPS, leaves
+    ``same_site``, or fails at the transport.
+    """
+    if not (hasattr(client, "build_request") and hasattr(client, "send")):
+        # Simple stand-ins (test doubles, tiny wrappers) only implement get()
+        # or request(); use whichever they have.
+        try:
+            if hasattr(client, "get"):
+                try:
+                    response = await client.get(url, headers=headers)
+                except TypeError:
+                    response = await client.get(url)
+            elif hasattr(client, "request"):
+                try:
+                    response = await client.request("GET", url, headers=headers)
+                except TypeError:
+                    response = await client.request("GET", url)
+            else:
+                return None
+        except Exception:
+            return None
+        if response is None:
+            return None
+        if len(getattr(response, "content", b"") or b"") > max_bytes:
+            return None
+        return response
+    current = str(url)
+    for _ in range(max_redirects + 1):
+        request = client.build_request("GET", current, headers=headers)
+        try:
+            response = await client.send(request, stream=True, follow_redirects=False)
+        except httpx.HTTPError:
+            return None
+        try:
+            location = response.headers.get("location")
+            if response.status_code in _REDIRECT_STATUSES and location:
+                nxt = urljoin(current, location)
+                parsed = urlparse(nxt)
+                if parsed.scheme not in ("http", "https"):
+                    return None
+                if urlparse(current).scheme == "https" and parsed.scheme != "https":
+                    return None
+                if same_site and not _same_site(parsed.hostname or "", same_site):
+                    return None
+                if headers and (parsed.hostname or "").lower() != \
+                        (urlparse(current).hostname or "").lower():
+                    headers = {k: v for k, v in headers.items()
+                               if k.lower() not in {"authorization", "x-api-key", "cookie"}}
+                current = nxt
+                continue
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    return None
+            # aiter_bytes() has already decoded gzip/br/deflate: drop the
+            # encoding and length headers, or httpx would try to decode the
+            # plain bytes again when .text/.content is read.
+            headers_out = httpx.Headers(response.headers)
+            for header in ("content-encoding", "content-length", "transfer-encoding"):
+                headers_out.pop(header, None)
+            return httpx.Response(response.status_code, headers=headers_out,
+                                  content=bytes(body), request=request)
+        except httpx.HTTPError:
+            return None
+        finally:
+            await response.aclose()
+    return None

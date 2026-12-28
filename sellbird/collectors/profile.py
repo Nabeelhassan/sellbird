@@ -20,7 +20,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from sellbird.public_http import public_http_client
+from sellbird.public_http import bounded_get, public_http_client
 from sellbird.startups import funding_text
 
 from sellbird.collectors.ats import detect_board, matching_roles, read_board, role_keywords
@@ -38,6 +38,12 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
 ]
+# Retried when a site drops the connection for a Chrome user agent (some WAF
+# rules do); a non-Chrome UA is conventionally accepted.
+FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7; rv:125.0) "
+    "Gecko/20100101 Firefox/125.0"
+)
 
 # ── Agency detection ──────────────────────────────────────────────────
 # Links that appear in footers but are never the site's agency. Matched as
@@ -875,11 +881,15 @@ class ProfileCollector:
         if self._client:
             await self._client.aclose()
 
-    async def _get(self, url: str) -> str:
-        try:
-            resp = await self._client.get(url)
-        except (httpx.HTTPError, ValueError) as e:
-            logger.debug(f"fetch failed {url}: {e}")
+    async def _get(self, url: str, same_site: str = "") -> str:
+        site = same_site or getattr(self, "_same_site", "")
+        resp = await bounded_get(self._client, url, same_site=site)
+        if resp is None:
+            resp = await bounded_get(self._client, url, same_site=site, headers={
+                "User-Agent": FALLBACK_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            })
+        if resp is None:
             return ""
         if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(
                 resp.text or "", resp.status_code):
@@ -1135,6 +1145,8 @@ class ProfileCollector:
         """Collect every confirmed profile signal for one business."""
         obs: list[dict] = []
         domain = domain.lower().replace("www.", "").strip("/")
+        # Every page fetched for this company stays on its own site.
+        self._same_site = domain
         if any(domain == d or domain.endswith("." + d) for d in YC_OWNED_DOMAINS):
             # YC's own sites forbid scraping; they're never a prospect anyway.
             return obs
