@@ -20,6 +20,11 @@ class Company(BaseModel):
     company_size: str = ""
     location: str = ""
     phone: str = ""
+    address: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
+    rating: float | None = None
+    review_count: int | None = None
     source: str = ""          # how we found them: google_dork, linkedin, company_scrape
     source_url: str = ""      # specific URL where we found the info
     # Provider-stable identity ("dataforseo:ChIJ...", "osm:node/123"). The

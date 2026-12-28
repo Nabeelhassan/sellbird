@@ -683,6 +683,33 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE usage_log ADD COLUMN commandcode_calls INTEGER DEFAULT 0;
     """,
+    # ── v25: maps data on companies, and a resumable discovery query ledger ──
+    """
+    ALTER TABLE companies ADD COLUMN address TEXT DEFAULT '';
+    ALTER TABLE companies ADD COLUMN latitude REAL DEFAULT NULL;
+    ALTER TABLE companies ADD COLUMN longitude REAL DEFAULT NULL;
+    ALTER TABLE companies ADD COLUMN rating REAL DEFAULT NULL;
+    ALTER TABLE companies ADD COLUMN review_count INTEGER DEFAULT NULL;
+
+    CREATE TABLE IF NOT EXISTS discovery_queries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT DEFAULT '',
+        provider TEXT DEFAULT '',
+        seq INTEGER DEFAULT 0,
+        term TEXT DEFAULT '',
+        location TEXT DEFAULT '',
+        coordinate TEXT DEFAULT '',
+        depth INTEGER DEFAULT 0,
+        limit_n INTEGER DEFAULT 0,
+        preset TEXT DEFAULT '',
+        status TEXT DEFAULT 'pending',
+        found INTEGER DEFAULT 0,
+        error TEXT DEFAULT '',
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_discovery_queries_run ON discovery_queries(run_id, status);
+    CREATE INDEX IF NOT EXISTS idx_discovery_queries_provider ON discovery_queries(provider, status);
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -791,14 +818,17 @@ class StateManager:
             cursor = await db.execute(
                 """INSERT OR IGNORE INTO companies
                    (id, name, domain, website, description, industry,
-                    company_size, location, phone, source, source_url,
+                    company_size, location, phone, address, latitude, longitude,
+                    rating, review_count, source, source_url,
                     external_id, notes, tech_stack_json, signals_json,
                     created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     company.id, company.name, company.domain, company.website,
                     company.description, company.industry, company.company_size,
-                    company.location, company.phone, company.source,
+                    company.location, company.phone, company.address,
+                    company.latitude, company.longitude, company.rating,
+                    company.review_count, company.source,
                     company.source_url, company.external_id, company.notes,
                     json.dumps(company.tech_stack), json.dumps(company.signals),
                     company.created_at.isoformat(),
@@ -820,6 +850,38 @@ class StateManager:
                             company.id = row[0]
                             break
         return company.id
+
+    async def update_company_details(self, company_id: str, **fields):
+        """Enrich an already-recorded company from a later discovery pass.
+
+        Contact and map facts (website, phone, address, coordinates, rating,
+        review count) take the newer non-empty value. Descriptive fields
+        (name, location, industry, description, source_url) only fill a
+        blank, so a second provider never renames a company we already hold.
+        """
+        always = {"website", "phone", "address", "latitude", "longitude",
+                  "rating", "review_count"}
+        fill_only = {"name", "domain", "location", "industry", "description",
+                     "source_url"}
+        sets, vals = [], []
+        for key, value in fields.items():
+            if value is None or value == "":
+                continue
+            if key in always:
+                sets.append(f"{key} = ?")
+                vals.append(value)
+            elif key in fill_only:
+                sets.append(
+                    f"{key} = CASE WHEN {key} IS NULL OR {key} = '' THEN ? ELSE {key} END")
+                vals.append(value)
+        if not sets:
+            return
+        sets.append("updated_at = ?")
+        vals.append(_utcnow().isoformat())
+        vals.append(company_id)
+        async with self._connect() as db:
+            await db.execute(f"UPDATE companies SET {', '.join(sets)} WHERE id = ?", vals)
+            await db.commit()
 
     async def update_company_signals(
         self,
@@ -905,6 +967,31 @@ class StateManager:
             ) as cursor:
                 row = await cursor.fetchone()
                 return self._company_from_row(row) if row else None
+
+    @staticmethod
+    def _phone_key(phone: str) -> str:
+        """Digits only, last 9: ignores country code and trunk-0 formatting."""
+        digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+        return digits[-9:] if len(digits) >= 9 else digits
+
+    async def get_company_by_phone(self, phone: str) -> Company | None:
+        """A company recorded with the same phone number, however formatted.
+
+        Lets a second listings provider (Google Maps) enrich a phone-only
+        company first found in OSM, instead of adding a duplicate row.
+        """
+        key = self._phone_key(phone)
+        if len(key) < 7:
+            return None
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM companies WHERE COALESCE(phone, '') != ''"
+            ) as cursor:
+                for row in await cursor.fetchall():
+                    if self._phone_key(row["phone"]) == key:
+                        return self._company_from_row(row)
+        return None
 
     async def get_contacts_for_company(self, company_id: str) -> list[Prospect]:
         async with self._connect() as db:

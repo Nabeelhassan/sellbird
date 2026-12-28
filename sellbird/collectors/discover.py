@@ -41,6 +41,15 @@ logger = logging.getLogger("sellbird.collectors.discover")
 TIMEOUT = httpx.Timeout(connect=10.0, read=45.0, write=10.0, pool=10.0)
 
 
+def _num(value) -> float | None:
+    """A finite float from provider data, or None."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 # ── Junk filtering ────────────────────────────────────────────────────
 # Discovery fills a database with directories, hospital systems, media and
 # lead-gen middlemen unless you filter hard. Match PATTERNS, not a literal
@@ -358,6 +367,8 @@ class Business:
     website: str = ""
     phone: str = ""
     address: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
     location: str = ""
     category: str = ""
     rating: float | None = None
@@ -1357,6 +1368,10 @@ class OpenStreetMap(DiscoveryProvider):
                 phone=tags.get("phone") or tags.get("contact:phone") or "",
                 address=" ".join(x for x in (tags.get("addr:housenumber"),
                                              tags.get("addr:street")) if x),
+                latitude=_num(el.get("lat") if el.get("type") == "node"
+                              else (el.get("center") or {}).get("lat")),
+                longitude=_num(el.get("lon") if el.get("type") == "node"
+                               else (el.get("center") or {}).get("lon")),
                 location=city or query.location,
                 category=tags.get("craft") or tags.get("shop") or tags.get("office") or "",
                 has_website=bool(site),
@@ -1541,12 +1556,16 @@ class ScavioMaps(ScavioProvider):
                 continue
             site = item.get("website") or ""
             place_id = item.get("place_id") or ""
+            gps = item.get("gps_coordinates")
+            gps = gps if isinstance(gps, dict) else {}
             out.append(Business(
                 name=name,
                 domain=normalize_domain(site),
                 website=site,
                 phone=item.get("phone") or "",
                 address=item.get("address") or "",
+                latitude=_num(item.get("latitude", gps.get("latitude"))),
+                longitude=_num(item.get("longitude", gps.get("longitude"))),
                 location=query.location,
                 category=item.get("type") or "",
                 rating=item.get("rating"),
@@ -2070,7 +2089,23 @@ async def _upsert(state, biz: Business, query: DiscoveryQuery) -> tuple[str, boo
     for external in (biz.external_id, *biz.alt_ids):
         if existing is None and external:
             existing = await state.get_company_by_external_id(external)
+    if existing is None and biz.phone and hasattr(state, "get_company_by_phone"):
+        # A business without a website is identified by its phone across
+        # providers (OSM "+61 2 9772 3133" vs Google Maps "+61297723133").
+        existing = await state.get_company_by_phone(biz.phone)
     if existing:
+        if hasattr(state, "update_company_details"):
+            same_domain = (not existing.domain) or (existing.domain == biz.domain)
+            await state.update_company_details(
+                existing.id,
+                name=biz.name, domain=biz.domain,
+                website=biz.website if same_domain else "",
+                phone=biz.phone, address=biz.address, latitude=biz.latitude,
+                longitude=biz.longitude, rating=biz.rating,
+                review_count=biz.review_count,
+                industry=biz.category or "", location=biz.location or "",
+                source_url=biz.source_url,
+            )
         return existing.id, False
 
     company = Company(
@@ -2078,6 +2113,11 @@ async def _upsert(state, biz: Business, query: DiscoveryQuery) -> tuple[str, boo
         domain=biz.domain,
         website=biz.website,
         phone=biz.phone,
+        address=biz.address,
+        latitude=biz.latitude,
+        longitude=biz.longitude,
+        rating=biz.rating,
+        review_count=biz.review_count,
         industry=biz.category or query.term,
         location=biz.location or query.location,
         source=f"discover:{biz.provider}",
