@@ -679,7 +679,9 @@ class Scout:
                     industry=company.get("industry") or default_industry,
                     source="hunter_domain_search",
                     source_url=f"https://{domain}",
+                    phone=person.get("phone") or company.get("phone") or "",
                 )
+                prospect.score = self._heuristic_score(prospect)
 
                 if not prospect.is_valid():
                     continue
@@ -727,7 +729,7 @@ class Scout:
 
         logger.info(f"Scout: Backfilling contacts for {len(companies)} known companies...")
 
-        count = 0
+        all_contacts: list[Prospect] = []
         for company in companies:
             domain = (company.get("domain") or "").strip()
             if not domain:
@@ -743,6 +745,11 @@ class Scout:
                 industry=company.get("industry") or default_industry,
                 source="known_company_backfill",
             )
+            phone = (company.get("phone") or "").strip()
+            if phone:
+                for contact in contacts:
+                    if not contact.phone:
+                        contact.phone = phone
 
             # Mark it checked regardless of outcome, so a company with no
             # scrapable team page rotates out instead of being retried
@@ -752,16 +759,21 @@ class Scout:
             except Exception as e:
                 logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
 
-            for prospect in contacts:
-                await self.state.add_prospect(prospect)
-                count += 1
-                logger.info(
-                    f"Scout: Added {prospect.full_name()} ({prospect.title}) "
-                    f"at {prospect.company} [backfill]"
-                )
-                if count >= MAX_PROSPECTS_PER_CYCLE:
-                    return count
+            all_contacts.extend(contacts)
 
+        # Score and personalize the backfilled contacts the same way company
+        # discovery does; otherwise these prospects stayed at score 0.
+        scored = await self._score_contacts(all_contacts)
+        count = 0
+        for prospect in scored:
+            await self.state.add_prospect(prospect)
+            count += 1
+            logger.info(
+                f"Scout: Added {prospect.full_name()} ({prospect.title}) "
+                f"at {prospect.company} [backfill, score: {prospect.score}]"
+            )
+            if count >= MAX_PROSPECTS_PER_CYCLE:
+                break
         return count
 
     # ── Strategy 1: LinkedIn ──
@@ -838,6 +850,7 @@ class Scout:
                             source="linkedin_search",
                             source_url=li_url,
                         )
+                        prospect.score = self._heuristic_score(prospect)
 
                         if not prospect.is_valid():
                             continue
@@ -902,6 +915,7 @@ class Scout:
                     source="web_search",
                     source_url=url,
                 )
+                prospect.score = self._heuristic_score(prospect)
 
                 if not prospect.is_valid():
                     continue
