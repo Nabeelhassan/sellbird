@@ -19,7 +19,7 @@ logger = logging.getLogger("sellbird.export")
 # without remapping; extra columns are simply available as custom variables.
 CSV_COLUMNS = [
     "email", "first_name", "last_name", "company_name", "title",
-    "website", "linkedin_url", "industry", "personalization",
+    "website", "phone", "linkedin_url", "industry", "personalization",
     "email_status", "score", "seniority", "source", "status", "created_at",
 ]
 
@@ -89,6 +89,7 @@ async def collect_prospects(
             "company_name": r.get("company", ""),
             "title": r.get("title", ""),
             "website": r.get("source_url", ""),
+            "phone": r.get("phone", ""),
             "linkedin_url": r.get("linkedin_url", ""),
             "industry": r.get("industry", ""),
             "personalization": r.get("personalization_notes", ""),
