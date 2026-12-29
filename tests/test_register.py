@@ -107,7 +107,7 @@ async def test_register_keeps_companies_without_contacts_and_is_spreadsheet_safe
 
     rows = await build_register(query_db, config)
     assert [r["company"] for r in rows] == ["Acme Forge", "=HYPERLINK(\"x\")"]  # best fit first
-    assert rows[0]["why_selected"].startswith("Found via osm; sector: forging company")
+    assert rows[0]["why_selected"].startswith("Found via osm; sector: Forging company")
     assert rows[1]["status"] == "Not processed yet" and rows[1]["website"] == "https://beta.example"
     assert "'=HYPERLINK" in to_csv(rows)
 

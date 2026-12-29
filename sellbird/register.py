@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 
+from sellbird.company_labels import canonical_industry, canonical_location
 from sellbird.config import ComplianceConfig, live_do_not_contact
 from sellbird.fit import company_fit, current_roles
 from sellbird.gate import do_not_contact_match
@@ -131,7 +132,8 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
         ps, obs = by_p.get(cid, []), by_obs.get(cid, [])
         fit, reasons = company_fit(c, ps, obs, config, dnc)
         status, why = company_status(c, ps, by_o.get(cid, []), obs, dnc, send_to_risky)
-        sector, area = c.get("industry") or "", c.get("location") or ""
+        sector = canonical_industry(c.get("industry") or "")
+        area = canonical_location(c.get("location") or "")
         found = f"Found via {c['source']}" if c.get("source") else ""
         rows.append({
             # id and fit_reasons are for the dashboard; the CSV leaves them out.

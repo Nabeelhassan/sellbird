@@ -29,7 +29,7 @@ def test_full_fit_scores_100_with_every_reason():
         [{"signal_code": "HIRING_ROLE", "value_text": "Forklift Operator - Night shift"}],
         config())
     assert score == 100
-    assert reasons == ["sector: forging company", "decision maker: Managing Director",
+    assert reasons == ["sector: Forging company", "decision maker: Managing Director",
                        "verified email", "hiring: forklift operator"]
 
 

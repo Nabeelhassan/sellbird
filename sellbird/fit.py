@@ -75,8 +75,9 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
 
     industries = {i.strip().lower() for i in (icp.industries or [])}
     if (company.get("industry") or "").strip().lower() in industries:
+        from sellbird.company_labels import canonical_industry
         score += SECTOR
-        reasons.append(f"sector: {company['industry']}")
+        reasons.append(f"sector: {canonical_industry(company['industry'])}")
 
     # Someone who opted out or is on the list won't be written to: they
     # don't make the company reachable.
