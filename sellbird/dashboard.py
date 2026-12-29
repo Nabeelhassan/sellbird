@@ -3845,7 +3845,8 @@ async def get_activity():
 
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
-_discovery_kind = "discover"   # or "profile": reading sites has no stop switch
+_discovery_kind = "discover"   # or "profile": reading sites, also stoppable between batches
+PROFILE_BATCH = 200   # sites read per batch; a profile run drains every pending batch
 
 
 def _discovery_queries(body: dict, config):
@@ -3981,9 +3982,11 @@ async def start_discovery(request: Request):
 
 @app.post("/api/profile/run")
 async def start_profile():
-    """Read the websites of everything discovered but not yet looked at.
+    """Read every website still waiting, in batches, in the background.
 
     Free and model-free, so there is nothing to estimate and no cap to set.
+    A run drains the whole backlog in PROFILE_BATCH-sized batches and stops
+    between batches when the dashboard's Stop button sets discovery_paused.
     """
     global _discovery_task, _discovery_report
 
@@ -3998,6 +4001,7 @@ async def start_profile():
         pending = await state.count_companies_needing_profile()
         if not pending:
             return {"success": True, "pending": 0}
+        await state.set_setting("discovery_paused", "")
 
         async def _go():
             global _discovery_report
@@ -4007,12 +4011,43 @@ async def start_profile():
                     config = load_config()
                 except Exception:
                     config = None   # still profiles; no role is singled out
-                companies, observations, _ = await run_profile_stage(
-                    state, limit=200, config=config)
-                _discovery_report = {
-                    "profiled_companies": companies,
-                    "profile_observations": observations,
+                total_companies = 0
+                total_observations = 0
+                batches = 0
+                stopped = ""
+                # A full pass is ceil(pending / PROFILE_BATCH) batches. The
+                # bound also keeps a batch that fails to advance the rotation
+                # from spinning forever.
+                max_batches = max(1, (pending + PROFILE_BATCH - 1) // PROFILE_BATCH)
+                while batches < max_batches:
+                    if await state.get_setting("discovery_paused"):
+                        stopped = "stopped from dashboard"
+                        break
+                    companies, observations, _ = await run_profile_stage(
+                        state, limit=PROFILE_BATCH, config=config)
+                    if not companies:
+                        break
+                    total_companies += companies
+                    total_observations += observations
+                    batches += 1
+                    # Live progress for the dashboard's 4-second poll.
+                    _discovery_report = {
+                        "profiled_companies": total_companies,
+                        "profile_observations": total_observations,
+                        "profile_total": pending,
+                        "profile_batches": batches,
+                    }
+                    if companies < PROFILE_BATCH:
+                        break
+                report = {
+                    "profiled_companies": total_companies,
+                    "profile_observations": total_observations,
+                    "profile_total": pending,
+                    "profile_batches": batches,
                 }
+                if stopped:
+                    report["stopped"] = stopped
+                _discovery_report = report
             except Exception as exc:
                 logger.exception("profile run failed")
                 _discovery_report = {"errors": [str(exc)], "stopped": "failed"}

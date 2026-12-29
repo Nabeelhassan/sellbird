@@ -1270,6 +1270,7 @@ async function setSignals(codes, status) {
 
 let _provider = null;
 let _discoverPoll = null;
+let _discoverKind = 'discover';
 
 async function loadDiscoverProviders() {
   fillRecommended('discover-recommended', ['businesses', 'people']);
@@ -1301,8 +1302,9 @@ async function loadDiscoverProviders() {
   }).join('') + '</div>';
 
   const running = data.running;
-  // Reading sites can't be stopped part-way; only a discovery run can.
-  document.getElementById('disc-stop').style.display = running && data.running_kind !== 'profile' ? '' : 'none';
+  _discoverKind = data.running_kind || _discoverKind;
+  // Both discovery runs and the website drain stop cleanly between steps.
+  document.getElementById('disc-stop').style.display = running ? '' : 'none';
   renderProfileCard(data.unprofiled || 0, running);
   if (running && !_discoverPoll) {
     _discoverPoll = setInterval(loadDiscoverProviders, 4000);
@@ -1313,9 +1315,11 @@ async function loadDiscoverProviders() {
     const btn = document.getElementById('disc-run');
     btn.disabled = true;
     btn.textContent = 'Estimate first';
-    showToast(data.running_kind === 'profile' ? 'Finished reading websites.' : 'Discovery finished.', 'success');
+    showToast(data.running_kind === 'profile'
+      ? (data.last_report && data.last_report.stopped ? 'Stopped reading websites.' : 'Finished reading websites.')
+      : 'Discovery finished.', 'success');
   }
-  renderDiscoverResult(data.last_report, running);
+  renderDiscoverResult(data.last_report, running, data.running_kind, data.unprofiled || 0);
 }
 
 function pickProvider(key) {
@@ -1392,8 +1396,10 @@ async function runDiscovery() {
 
 async function stopDiscovery() {
   const data = await api('/api/discover/stop', {method: 'POST'});
-  showToast(data && data.success ? 'Stopping after the current query.'
-                                 : failMsg(data, 'Could not stop.'), data && data.success ? 'success' : 'error');
+  showToast(data && data.success
+    ? (_discoverKind === 'profile' ? 'Stopping after the current batch.'
+                                   : 'Stopping after the current query.')
+    : failMsg(data, 'Could not stop.'), data && data.success ? 'success' : 'error');
   loadDiscoverProviders();
 }
 
@@ -1406,7 +1412,7 @@ function renderProfileCard(pending, running) {
   el.innerHTML = '<div class="subhead">Read websites</div><div class="w"><div class="row">' +
     '<div class="grow"><p class="t">' + pending + ' compan' + (pending === 1 ? 'y' : 'ies') +
     ' not looked at yet</p><p class="s">Free, no account needed. Sellbird reads each site for ' +
-    'who their agency is, what they are missing, and whether they run ads. Up to 200 per run.</p></div>' +
+    'who their agency is, what they are missing, and whether they run ads. Reads all of them in batches of 200.</p></div>' +
     '<button class="btn btn-primary btn-sm rowbtn" onclick="runProfile(this)"' + (running ? ' disabled' : '') + '>' +
     (running ? 'Busy…' : 'Read their sites') + '</button></div></div>';
 }
@@ -1416,7 +1422,7 @@ async function runProfile(btn) {
   btn.textContent = 'Starting…';
   const data = await api('/api/profile/run', {method: 'POST'});
   if (data && data.success) {
-    showToast(data.pending ? 'Reading ' + Math.min(data.pending, 200) + ' websites.' : 'Every site is already read.', 'success');
+    showToast(data.pending ? 'Reading all ' + data.pending + ' websites in batches of 200.' : 'Every site is already read.', 'success');
     if (data.pending && !_discoverPoll) _discoverPoll = setInterval(loadDiscoverProviders, 4000);
   } else {
     showToast(failMsg(data, 'Could not start.'), 'error');
@@ -1424,9 +1430,24 @@ async function runProfile(btn) {
   loadDiscoverProviders();
 }
 
-function renderDiscoverResult(report, running) {
+function renderDiscoverResult(report, running, kind, pending) {
   const el = document.getElementById('discover-result');
   if (running) {
+    if (kind === 'profile') {
+      const done = (report && report.profiled_companies) || 0;
+      const total = (report && report.profile_total) || pending || 0;
+      const facts = (report && report.profile_observations) || 0;
+      const pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+      el.innerHTML = '<div class="card"><h2>Reading websites…</h2>' +
+        '<p class="muted" style="font-size:13px">' + done + ' of ' + total + ' sites read · ' +
+        facts + ' facts recorded' +
+        (report && report.profile_batches ? ' · batch ' + report.profile_batches : '') +
+        '</p><div class="bar" style="margin-top:10px"><span style="width:' + pct +
+        '%;background:var(--accent)"></span></div>' +
+        '<p class="muted" style="font-size:13px;margin-top:10px">Free and model-free. ' +
+        'Reads in batches of 200; Stop ends it after the current batch.</p></div>';
+      return;
+    }
     el.innerHTML = '<div class="card"><h2>Running…</h2>' +
       '<p class="muted" style="font-size:13px">Sellbird is working through the ' +
       'queries. Results land under People, Companies, and the run log is on Today.</p></div>';
