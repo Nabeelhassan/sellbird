@@ -351,10 +351,13 @@ const SOURCE_LABELS = {
   osm: 'OpenStreetMap', dataforseo_listings: 'DataForSEO', dataforseo_serp: 'DataForSEO SERP', dataforseo_maps: 'DataForSEO Maps',
   serper: 'Serper', tinyfish: 'TinyFish', scavio_maps: 'Scavio Maps', scavio_search: 'Scavio Search',
 };
-function sourceLabel(s) {
+function sourceText(s) {
   if (!s) return '';
-  return escHtml(Object.prototype.hasOwnProperty.call(SOURCE_LABELS, s) ? SOURCE_LABELS[s]
-    : String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()));
+  return own(SOURCE_LABELS, s) ? SOURCE_LABELS[s]
+    : String(s).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+}
+function sourceLabel(s) {
+  return s ? escHtml(sourceText(s)) : '';
 }
 
 const AGENT_ICONS = {scout: 'discover', writer: 'pen', sender: 'campaigns', handler: 'message',
@@ -2694,9 +2697,10 @@ function fbCampaign(i) {
   if (c) submitFeedback('campaign', c.id, 'What should Sellbird do differently in the emails it writes next? (e.g. "shorter; don\'t mention reviews")');
 }
 
-// Search and the stage filter live outside the list, so the 15-second refresh
+// Search and the filters live outside the list, so the 15-second refresh
 // re-renders rows without losing what you typed.
 let _contactQuery = '', _contactFilter = 'all', _contactSource = 'all';
+let _contactStatus = 'all', _contactEmail = 'all', _contactSeniority = 'all', _contactOrigin = 'all';
 let _pipeline = null;   // /api/pipeline: stage and source names, sequence length
 const STAGE_FALLBACK = {new: 'New', talking: 'Talking', meeting_booked: 'Meeting booked',
                         proposal: 'Proposal', won: 'Won', lost: 'Lost'};
@@ -2737,8 +2741,17 @@ async function loadProspects() {
       '<div class="toolbar">' +
       '<label class="search">' + icon('discover') +
         '<input class="form-input" id="contact-search" type="search" placeholder="Search name, company, email" ' +
-        'aria-label="Search people" oninput="_contactQuery=this.value;renderContacts()"></label>' +
-      '<div class="chips" id="contact-sources" role="group" aria-label="Filter by source"></div>' +
+        'aria-label="Search people" oninput="_contactQuery=this.value;contactFiltersChanged()"></label>' +
+      '<select class="form-input contact-filter" id="contact-status" aria-label="Filter by status" ' +
+        'onchange="_contactStatus=this.value;contactFiltersChanged()"></select>' +
+      '<select class="form-input contact-filter" id="contact-email" aria-label="Filter by email confidence" ' +
+        'onchange="_contactEmail=this.value;contactFiltersChanged()"></select>' +
+      '<select class="form-input contact-filter" id="contact-seniority" aria-label="Filter by seniority" ' +
+        'onchange="_contactSeniority=this.value;contactFiltersChanged()"></select>' +
+      '<select class="form-input contact-filter" id="contact-origin" aria-label="Filter by how they were found" ' +
+        'onchange="_contactOrigin=this.value;contactFiltersChanged()"></select>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="contact-clear" onclick="clearContactFilters()" hidden>Clear filters</button>' +
+      '<div class="chips" id="contact-sources" role="group" aria-label="Filter by lead source"></div>' +
       '</div><div id="contact-rows"></div>';
     // A rebuild after an offline blip must show the search still applied.
     document.getElementById('contact-search').value = _contactQuery;
@@ -2761,8 +2774,90 @@ function contactMatches(p, f) {
   return f === 'all' || stageOf(p) === f;
 }
 
-function setContactFilter(f) { _contactFilter = f; renderContacts(); }
-function setContactSource(s) { _contactSource = s; renderContacts(); }
+const EMAIL_STATUS_LABELS = {verified: 'Verified', risky: 'Risky', guess: 'Guess', invalid: 'Invalid'};
+const SENIORITY_LABELS = {c_suite: 'C-suite', vp: 'VP', svp: 'SVP', director: 'Director',
+                          manager: 'Manager', owner: 'Owner', founder: 'Founder', head: 'Head'};
+const ORIGIN_LABELS = {company_inbox: 'Company inbox', known_company_backfill: 'Team page (backfill)',
+                       company_website: 'Team page', hunter_domain_search: 'Hunter',
+                       linkedin_search: 'LinkedIn', job_board: 'Job board', web_search: 'Web search'};
+
+function plainLabel(value, label) {
+  return label || String(value || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+}
+function statusFilterLabel(v) { return own(STATUS, v) ? STATUS[v][0] : plainLabel(v); }
+function emailFilterLabel(v) { return v ? plainLabel(v, own(EMAIL_STATUS_LABELS, v)) : 'No email'; }
+function seniorityFilterLabel(v) { return plainLabel(v, own(SENIORITY_LABELS, v)); }
+function originFilterLabel(v) { return own(ORIGIN_LABELS, v) ? ORIGIN_LABELS[v] : sourceText(v); }
+
+function contactFilterValues(p) {
+  return {
+    status: p.status || '',
+    email: p.email_status || (p.email_verified ? 'verified' : (p.email ? 'guess' : '')),
+    seniority: p.seniority || '',
+    origin: p.source || '',
+  };
+}
+
+// Every filter except the dimension named in `skip` (stage/source are painted
+// as counts, the rest as selects). `skip` lets each control count what
+// picking it would show, given the others.
+function contactPassesFilters(p, skip) {
+  if (skip !== 'stage' && !contactMatches(p, _contactFilter)) return false;
+  if (skip !== 'source' && _contactSource !== 'all' && sourceOf(p) !== _contactSource) return false;
+  const v = contactFilterValues(p);
+  if (skip !== 'status' && _contactStatus !== 'all' && v.status !== _contactStatus) return false;
+  if (skip !== 'email' && _contactEmail !== 'all' && v.email !== _contactEmail) return false;
+  if (skip !== 'seniority' && _contactSeniority !== 'all' && v.seniority !== _contactSeniority) return false;
+  if (skip !== 'origin' && _contactOrigin !== 'all' && v.origin !== _contactOrigin) return false;
+  return true;
+}
+
+function contactFilterChoices() {
+  const seen = {status: {}, email: {}, seniority: {}, origin: {}};
+  for (const p of _prospects) {
+    const v = contactFilterValues(p);
+    if (v.status) seen.status[v.status] = statusFilterLabel(v.status);
+    if (v.email) seen.email[v.email] = emailFilterLabel(v.email);
+    if (v.seniority) seen.seniority[v.seniority] = seniorityFilterLabel(v.seniority);
+    if (v.origin) seen.origin[v.origin] = originFilterLabel(v.origin);
+  }
+  const pairs = m => Object.keys(m).sort().map(k => [k, m[k]]);
+  return {status: pairs(seen.status), email: pairs(seen.email),
+          seniority: pairs(seen.seniority), origin: pairs(seen.origin)};
+}
+
+function fillContactSelect(id, defaultLabel, choices, current) {
+  const el = document.getElementById(id);
+  if (!el) return current;
+  const sig = choices.map(c => c[0]).join('|');
+  if (el.dataset.sig !== sig) {
+    el.dataset.sig = sig;
+    el.innerHTML = '<option value="all">' + escHtml(defaultLabel) + '</option>' +
+      choices.map(([value, label]) =>
+        '<option value="' + escHtml(value) + '">' + escHtml(label) + '</option>').join('');
+  }
+  if (current !== 'all' && !choices.some(c => c[0] === current)) current = 'all';
+  el.value = current;
+  return current;
+}
+
+function contactFiltersChanged() {
+  renderContacts();
+  // A filter change while scrolled deep into the list goes back to the
+  // first result, so the new list starts where the reader is looking.
+  const rows = document.getElementById('contact-rows');
+  if (rows && rows.getBoundingClientRect().top < 0) rows.scrollIntoView({block: 'start'});
+}
+
+function setContactFilter(f) { _contactFilter = f; contactFiltersChanged(); }
+function setContactSource(s) { _contactSource = s; contactFiltersChanged(); }
+function clearContactFilters() {
+  _contactQuery = ''; _contactFilter = 'all'; _contactSource = 'all';
+  _contactStatus = 'all'; _contactEmail = 'all'; _contactSeniority = 'all'; _contactOrigin = 'all';
+  const search = document.getElementById('contact-search');
+  if (search) search.value = '';
+  contactFiltersChanged();
+}
 
 // Move someone to another stage. It sends nothing; a booking goes through
 // markMeeting, which also stops their follow-ups.
@@ -2835,38 +2930,168 @@ function contactRow(p, i) {
     (_optOut.id === p.id ? '<div class="row-detail">' + optOutPanel(p) + '</div>' : '');
 }
 
-const CONTACTS_SHOWN = 200;   // rows drawn at once; search narrows the rest
+// The People list is virtualized: only rows near the viewport are in the
+// DOM, so every prospect can be listed without the page lagging. Rows are
+// absolutely positioned inside #contact-vlist, whose height is the sum of
+// measured (or estimated) row heights.
+let _contactRows = [];               // [[prospect, index in _prospects], ...]
+const _contactHeights = new Map();   // prospect key -> measured item height
+let _contactVersion = 0;             // bumped whenever the filtered set changes
+let _contactScrollFrame = 0;
+const CONTACT_EST_HEIGHT = 110;      // used until rows have been measured
+const CONTACT_OVERSCAN_PX = 600;     // rendered above and below the viewport
+
+function contactKey(p, i) {
+  return p.id ? 'p:' + p.id : 'i:' + i;
+}
+
+function contactLayout() {
+  let est = CONTACT_EST_HEIGHT;
+  if (_contactHeights.size) {
+    let sum = 0;
+    for (const h of _contactHeights.values()) sum += h;
+    est = sum / _contactHeights.size;
+  }
+  const tops = new Array(_contactRows.length + 1);
+  tops[0] = 0;
+  for (let k = 0; k < _contactRows.length; k++) {
+    const [p, i] = _contactRows[k];
+    tops[k + 1] = tops[k] + (_contactHeights.get(contactKey(p, i)) || est);
+  }
+  return { tops, total: tops[_contactRows.length] };
+}
+
+function contactVisibleRange(tops) {
+  const vlist = document.getElementById('contact-vlist');
+  const n = _contactRows.length;
+  if (!vlist || !n) return [0, -1];
+  const rect = vlist.getBoundingClientRect();
+  const from = Math.max(0, -rect.top - CONTACT_OVERSCAN_PX);
+  const to = window.innerHeight - rect.top + CONTACT_OVERSCAN_PX;
+  let lo = 0, hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (tops[mid + 1] <= from) lo = mid + 1; else hi = mid;
+  }
+  const first = Math.min(lo, n - 1);
+  lo = first; hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (tops[mid] < to) lo = mid + 1; else hi = mid;
+  }
+  const last = Math.min(n - 1, Math.max(first, lo - 1));
+  return [first, last];
+}
+
+function renderContactWindow(depth) {
+  depth = depth || 0;
+  const vlist = document.getElementById('contact-vlist');
+  if (!vlist || !_contactRows.length) return;
+  const layout = contactLayout();
+  vlist.style.height = layout.total + 'px';
+  const [first, last] = contactVisibleRange(layout.tops);
+  const key = _contactVersion + ':' + first + ':' + last;
+  if (vlist.dataset.window !== key) {
+    vlist.dataset.window = key;
+    let html = '';
+    for (let k = first; k <= last; k++) {
+      const [p, i] = _contactRows[k];
+      html += '<div class="vitem"' + (k === 0 ? ' data-first="1"' : '') +
+        ' data-k="' + k + '" data-key="' + escHtml(contactKey(p, i)) + '"' +
+        ' style="top:' + layout.tops[k] + 'px">' + contactRow(p, i) + '</div>';
+    }
+    vlist.innerHTML = html;
+  } else {
+    for (const el of vlist.children) {
+      const k = Number(el.dataset.k);
+      if (k >= first && k <= last) el.style.top = layout.tops[k] + 'px';
+    }
+  }
+  // Measure rendered rows; replace estimates and re-lay out until heights
+  // are exact. Keep the reader's row where it was on screen if offsets moved.
+  let changed = false;
+  for (const el of vlist.children) {
+    const h = el.offsetHeight;
+    if (h > 0 && Math.abs((_contactHeights.get(el.dataset.key) || 0) - h) > 0.5) {
+      _contactHeights.set(el.dataset.key, h);
+      changed = true;
+    }
+  }
+  if (changed && depth < 4) {
+    const before = layout.tops[first];
+    const next = contactLayout();
+    const delta = next.tops[first] - before;
+    if (delta && first > 0) window.scrollBy(0, delta);
+    renderContactWindow(depth + 1);
+  }
+}
+
+function scheduleContactWindow() {
+  if (currentTab !== 'prospects' || _contactScrollFrame) return;
+  _contactScrollFrame = requestAnimationFrame(() => {
+    _contactScrollFrame = 0;
+    renderContactWindow();
+  });
+}
+window.addEventListener('scroll', scheduleContactWindow, {passive: true});
+window.addEventListener('resize', scheduleContactWindow);
 
 function renderContacts() {
   const rowsEl = document.getElementById('contact-rows');
   const filtersEl = document.getElementById('contact-filters');
-  if (!rowsEl) return;
+  if (!rowsEl || !filtersEl) return;
   const q = _contactQuery.trim().toLowerCase();
-  const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title].join(' ').toLowerCase().includes(q);
-  const inSource = p => _contactSource === 'all' || sourceOf(p) === _contactSource;
+  const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title]
+    .join(' ').toLowerCase().includes(q);
+
+  // Stage buttons count what picking each stage would show, given the
+  // search and every other filter.
   const stages = [['all', 'Everyone']].concat(Object.keys(stageNames()).map(k => [k, stageNames()[k]]));
   filtersEl.innerHTML = stages.map(f =>
     '<button type="button" class="stage' + (f[0] === _contactFilter ? ' on' : '') + '" aria-pressed="' + (f[0] === _contactFilter) +
       '" onclick="setContactFilter(\'' + f[0] + '\')"><b>' +
-      _prospects.filter(p => contactMatches(p, f[0]) && found(p) && inSource(p)).length + '</b><span>' + escHtml(f[1]) + '</span></button>'
+      _prospects.filter(p => found(p) && contactPassesFilters(p, 'stage') && contactMatches(p, f[0])).length +
+      '</b><span>' + escHtml(f[1]) + '</span></button>'
   ).join('');
+
   const sources = [...new Set(_prospects.map(sourceOf))].sort();
   const sourcesEl = document.getElementById('contact-sources');
   if (sourcesEl) sourcesEl.innerHTML = [['all', 'All sources']].concat(sources.map(s => [s, sourceName(s)])).map(s =>
     '<button type="button" class="chip-btn' + (s[0] === _contactSource ? ' on' : '') + '" aria-pressed="' + (s[0] === _contactSource) +
       '" onclick="setContactSource(' + jsq(s[0]) + ')">' + escHtml(s[1]) + ' <b>' +
-      _prospects.filter(p => (s[0] === 'all' || sourceOf(p) === s[0]) && found(p)).length + '</b></button>').join('');
+      _prospects.filter(p => found(p) && contactPassesFilters(p, 'source') &&
+        (s[0] === 'all' || sourceOf(p) === s[0])).length + '</b></button>').join('');
 
-  const rows = _prospects.map((p, i) => [p, i]).filter(([p]) => contactMatches(p, _contactFilter) && found(p) && inSource(p));
-  if (!rows.length) {
+  // Dropdown filters read their options from the loaded data; a choice that
+  // disappears after a refresh falls back to "any".
+  const choices = contactFilterChoices();
+  _contactStatus = fillContactSelect('contact-status', 'Status: any', choices.status, _contactStatus);
+  _contactEmail = fillContactSelect('contact-email', 'Email: any', choices.email, _contactEmail);
+  _contactSeniority = fillContactSelect('contact-seniority', 'Seniority: any', choices.seniority, _contactSeniority);
+  _contactOrigin = fillContactSelect('contact-origin', 'Found via: any', choices.origin, _contactOrigin);
+  const clearBtn = document.getElementById('contact-clear');
+  if (clearBtn) clearBtn.hidden = !(_contactQuery || _contactFilter !== 'all' || _contactSource !== 'all' ||
+    _contactStatus !== 'all' || _contactEmail !== 'all' || _contactSeniority !== 'all' || _contactOrigin !== 'all');
+
+  _contactRows = _prospects.map((p, i) => [p, i])
+    .filter(([p]) => found(p) && contactPassesFilters(p));
+  _contactVersion++;
+  if (!_contactRows.length) {
     rowsEl.innerHTML = '<div class="w">' + emptyState(icon('discover'), 'No matches',
       'Nothing matches that search and filter.') + '</div>';
     return;
   }
-  rowsEl.innerHTML = '<div class="w">' + rows.slice(0, CONTACTS_SHOWN).map(([p, i]) => contactRow(p, i)).join('') +
-    '<p class="w-f">' + (rows.length > CONTACTS_SHOWN ? 'Showing the first ' + CONTACTS_SHOWN + ' of ' : '') +
-    rows.length + ' of ' + _prospects.length + ' people' +
-    (rows.length > CONTACTS_SHOWN ? '. Search to narrow it down.' : '') + '</p></div>';
+  if (!document.getElementById('contact-vlist')) {
+    rowsEl.innerHTML = '<div class="w"><div id="contact-vlist"></div>' +
+      '<p class="w-f" id="contact-count"></p></div>';
+  }
+  const countEl = document.getElementById('contact-count');
+  if (countEl) {
+    countEl.textContent = _contactRows.length === _prospects.length
+      ? plural(_prospects.length, 'person', 'people')
+      : _contactRows.length + ' of ' + _prospects.length + ' people';
+  }
+  renderContactWindow();
 }
 
 // Why someone is opted out, and undoing it. Sellbird never moves anyone off
