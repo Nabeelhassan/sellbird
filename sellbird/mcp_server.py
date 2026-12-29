@@ -260,7 +260,7 @@ def build_server(client_factory: Callable[[], CoreClient] = default_client, *,
 
     @server.tool()
     async def companies_list() -> dict:
-        """The companies Sellbird has found, with their fit."""
+        """The best-fit companies (first 50 of all, with total and filter options), with their fit."""
         return await read("/api/companies")
 
     @server.tool()

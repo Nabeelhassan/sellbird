@@ -965,18 +965,51 @@ async def test_instantly(request: Request):
 # ── Companies ──
 
 
-# The Companies tab shows the best-fit companies, up to this many; the CSV has all.
-COMPANIES_TAB_LIMIT = 2000
-
-
 @app.get("/api/companies")
-async def get_companies():
-    """Companies with contact counts, fit score and register status, best fit first."""
+async def get_companies(request: Request):
+    """Companies with fit and register status, filtered, sorted and paged.
+
+    Search, filters, sorting and paging run over every company (no tab cap).
+    The response also carries the filter options and, for the returned page,
+    each company's contact names, emails and phones for quick actions.
+    """
+    from sellbird.company_labels import canonical_industry, canonical_location
+
+    params = request.query_params
+    q = (params.get("q") or "").strip().lower()
+    status_f = params.get("status") or "all"
+    industry_f = params.get("industry") or "all"
+    location_f = params.get("location") or "all"
+    source_f = params.get("source") or "all"
+    has_f = params.get("has") or "all"
+    sort = params.get("sort") or "fit"
+    try:
+        page = max(1, int(params.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        per_page = max(1, min(int(params.get("per_page") or 50), 200))
+    except (TypeError, ValueError):
+        per_page = 50
+    try:
+        min_fit = float(params["min_fit"]) if params.get("min_fit") not in (None, "", "all") else None
+    except (TypeError, ValueError):
+        min_fit = None
+    try:
+        min_rating = float(params["min_rating"]) if params.get("min_rating") not in (None, "", "all") else None
+    except (TypeError, ValueError):
+        min_rating = None
+
     rows = await query_db("""
-        SELECT c.*,
-            (SELECT COUNT(*) FROM prospects p WHERE p.company_id = c.id) as contact_count
+        SELECT c.id, c.name, c.domain, c.website, c.phone, c.address,
+               c.industry, c.location, c.latitude, c.longitude, c.rating,
+               c.review_count, c.source, c.source_url, c.created_at,
+               (SELECT COUNT(*) FROM prospects p WHERE p.company_id = c.id) as contact_count
         FROM companies c ORDER BY c.created_at DESC
     """)
+    for c in rows:
+        c["industry"] = canonical_industry(c.get("industry") or "")
+        c["location"] = canonical_location(c.get("location") or "")
     try:
         from sellbird.config import load_config
         from sellbird.register import build_register
@@ -986,11 +1019,96 @@ async def get_companies():
             if r:
                 c["fit"], c["fit_reasons"] = r["fit"], r["fit_reasons"]
                 c["register_status"], c["register_why"] = r["status"], r["why_not_contacted"]
-        rows.sort(key=lambda c: c.get("fit", 0), reverse=True)
     except Exception as e:
         # A config that won't load must not take the Companies tab down with it.
         logger.warning(f"Company fit unavailable: {e}")
-    return rows[:COMPANIES_TAB_LIMIT]
+
+    options = {
+        "statuses": sorted({c["register_status"] for c in rows if c.get("register_status")}),
+        "industries": sorted({c["industry"] for c in rows if c.get("industry")}, key=str.lower),
+        "locations": sorted({c["location"] for c in rows if c.get("location")}, key=str.lower),
+        "sources": sorted({c["source"] for c in rows if c.get("source")}),
+    }
+
+    has_checks = {
+        "phone": lambda c: bool((c.get("phone") or "").strip()),
+        "website": lambda c: bool((c.get("website") or c.get("domain") or "").strip()),
+        "address": lambda c: bool((c.get("address") or "").strip()),
+        "rating": lambda c: c.get("rating") is not None,
+        "contacts": lambda c: (c.get("contact_count") or 0) > 0,
+    }
+
+    def matches(c):
+        if q:
+            hay = " ".join(str(c.get(k) or "") for k in (
+                "name", "domain", "website", "industry", "location", "phone", "address")).lower()
+            if q not in hay:
+                return False
+        if status_f != "all" and (c.get("register_status") or "") != status_f:
+            return False
+        if industry_f != "all" and c.get("industry") != industry_f:
+            return False
+        if location_f != "all" and c.get("location") != location_f:
+            return False
+        if source_f != "all" and (c.get("source") or "") != source_f:
+            return False
+        if min_fit is not None and (c.get("fit") is None or c.get("fit") < min_fit):
+            return False
+        if min_rating is not None and (c.get("rating") is None or c.get("rating") < min_rating):
+            return False
+        if has_f != "all":
+            check = has_checks.get(has_f)
+            if check is not None and not check(c):
+                return False
+        return True
+
+    def fit_val(c):
+        v = c.get("fit")
+        return v if isinstance(v, (int, float)) else 0
+
+    filtered = [c for c in rows if matches(c)]
+    if sort == "name":
+        filtered.sort(key=lambda c: (c.get("name") or c.get("domain") or "").lower())
+    elif sort == "newest":
+        filtered.sort(key=lambda c: c.get("created_at") or "", reverse=True)
+    elif sort == "contacts":
+        filtered.sort(key=lambda c: (-(c.get("contact_count") or 0), -fit_val(c)))
+    elif sort == "rating":
+        filtered.sort(key=lambda c: (-(c["rating"] if c.get("rating") is not None else -1),
+                                     -(c.get("review_count") or 0), (c.get("name") or "").lower()))
+    else:
+        filtered.sort(key=lambda c: -fit_val(c))
+
+    total = len(filtered)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages)
+    start = (page - 1) * per_page
+    page_rows = filtered[start:start + per_page]
+
+    if page_rows:
+        ids = [c["id"] for c in page_rows]
+        marks = ",".join("?" for _ in ids)
+        people = await query_db(
+            "SELECT company_id, first_name, last_name, email, phone FROM prospects "
+            f"WHERE company_id IN ({marks}) ORDER BY score DESC, created_at", ids)
+        by_company: dict[str, dict] = {}
+        for p in people:
+            entry = by_company.setdefault(p["company_id"], {"names": [], "emails": [], "phones": []})
+            name = " ".join(x for x in (p.get("first_name"), p.get("last_name")) if x).strip() \
+                or (p.get("email") or "")
+            if name:
+                entry["names"].append(name)
+            if p.get("email"):
+                entry["emails"].append(p["email"])
+            if p.get("phone"):
+                entry["phones"].append(p["phone"])
+        for c in page_rows:
+            entry = by_company.get(c["id"], {"names": [], "emails": [], "phones": []})
+            c["contact_names"] = entry["names"]
+            c["contact_emails"] = entry["emails"]
+            c["contact_phones"] = entry["phones"]
+    return {"rows": page_rows, "total": total, "all_total": len(rows),
+            "page": page, "per_page": per_page, "pages": pages, "options": options}
 
 
 @app.get("/api/export/companies.csv")
@@ -1031,7 +1149,11 @@ async def get_company_profile(company_id: str):
         register = next(iter(await build_register(query_db, load_config(), company_id)), {})
     except Exception as e:
         logger.warning(f"Company profile register unavailable: {e}")
-    return {"company": rows[0], "register": register, "observations": observations}
+    from sellbird.company_labels import canonical_industry, canonical_location
+    company = dict(rows[0])
+    company["industry"] = canonical_industry(company.get("industry") or "")
+    company["location"] = canonical_location(company.get("location") or "")
+    return {"company": company, "register": register, "observations": observations}
 
 
 @app.get("/api/companies/{company_id}/contacts")

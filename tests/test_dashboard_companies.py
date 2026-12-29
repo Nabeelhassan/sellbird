@@ -62,20 +62,24 @@ def client(env):
 
 
 def test_companies_carry_fit_and_status_best_fit_first(client):
-    rows = client.get("/api/companies").json()
+    data = client.get("/api/companies").json()
+    rows = data["rows"]
     assert [r["id"] for r in rows] == ["c1", "c2", "c3"]
+    assert (data["total"], data["all_total"]) == (3, 3)
     acme = rows[0]
     assert acme["fit"] == 100
     assert "hiring: forklift operator" in acme["fit_reasons"]
     assert acme["register_status"] == "Ready"
     assert rows[2]["register_status"] == "Excluded" and rows[2]["fit"] == 0
+    assert acme["contact_names"] == ["Nora Vale"]
+    assert acme["contact_emails"] == ["nora@acme.example"]
 
 
 def test_profile_has_register_row_and_observations(client):
     data = client.get("/api/companies/c1/profile").json()
     assert data["company"]["domain"] == "acme.example"
     assert data["register"]["status"] == "Ready"
-    assert data["register"]["why_selected"].startswith("Found via discover:test; sector: forging company")
+    assert data["register"]["why_selected"].startswith("Found via discover:test; sector: Forging company")
     assert [o["signal_code"] for o in data["observations"]] == ["HIRING_ROLE"]
     assert client.get("/api/companies/nope/profile").status_code == 404
 
@@ -90,10 +94,39 @@ def test_register_csv_lists_every_company(client):
     assert "Quiet Mill" in resp.text and "Not processed yet" in resp.text
 
 
-def test_best_fit_first_across_more_than_the_page_cap(client, monkeypatch):
-    monkeypatch.setattr(dash, "COMPANIES_TAB_LIMIT", 2)
-    rows = client.get("/api/companies").json()
-    assert [r["id"] for r in rows] == ["c1", "c2"]
+def test_companies_are_filterable_searchable_and_paged(client):
+    data = client.get("/api/companies", params={"per_page": 2}).json()
+    assert data["total"] == 3 and data["pages"] == 2
+    assert [r["id"] for r in data["rows"]] == ["c1", "c2"]
+    page2 = client.get("/api/companies", params={"per_page": 2, "page": 2}).json()
+    assert [r["id"] for r in page2["rows"]] == ["c3"]
+    assert client.get("/api/companies", params={"q": "quiet"}).json()["rows"][0]["id"] == "c2"
+    assert client.get("/api/companies", params={"status": "Excluded"}).json()["rows"][0]["id"] == "c3"
+    assert client.get("/api/companies", params={"industry": "forging company"}).json()["total"] == 0
+    assert client.get("/api/companies", params={"industry": "Forging company"}).json()["total"] == 2
+    assert client.get("/api/companies", params={"location": "London, UK"}).json()["total"] == 0
+    has = client.get("/api/companies", params={"has": "contacts"}).json()
+    assert [r["id"] for r in has["rows"]] == ["c1"]
+    assert set(data["options"]["industries"]) >= {"Forging company", "Magazine"}
+
+
+def test_company_labels_are_folded_for_display_and_filters(client):
+    rows = client.get("/api/companies", params={"q": "acme"}).json()["rows"]
+    assert rows[0]["industry"] == "Forging company"
+    # The same value works as the industry filter, so counts agree with rows.
+    by_industry = client.get("/api/companies", params={"industry": "Forging company"}).json()
+    assert by_industry["total"] == 2
+
+
+def test_companies_sort_options_and_fit_floor(client):
+    by_name = client.get("/api/companies", params={"sort": "name"}).json()["rows"]
+    assert [r["id"] for r in by_name] == ["c1", "c3", "c2"]
+    by_contacts = client.get("/api/companies", params={"sort": "contacts"}).json()["rows"]
+    assert by_contacts[0]["id"] == "c1"
+    floor = client.get("/api/companies", params={"min_fit": 50}).json()
+    assert floor["total"] == 1 and floor["rows"][0]["id"] == "c1"
+    bad = client.get("/api/companies", params={"page": "nope", "per_page": "x", "min_fit": "?"}).json()
+    assert bad["page"] == 1 and bad["per_page"] == 50
 
 
 def test_register_export_failure_is_an_error(client, monkeypatch):
