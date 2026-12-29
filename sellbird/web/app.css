@@ -344,6 +344,34 @@ select.stage-move { width: auto; min-height: 36px; font-size: var(--fs-ui); bord
   width: auto; max-width: 180px; min-height: 36px; padding: 0 8px;
   font-size: var(--fs-ui); border-radius: var(--r-sm); border-color: var(--line2); color: var(--fg2);
 }
+.company-toolbar select.contact-filter { max-width: 220px; }
+.company-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.company-actions-cell { width: 1%; white-space: nowrap; }
+.company-actions-cell .row-acts { justify-content: flex-end; flex-wrap: nowrap; gap: 2px; }
+.company-actions-cell .btn { min-height: 28px; }
+.company-actions-cell .btn-icon { width: 26px; padding: 0; }
+table.company-table th, table.company-table td { padding: 12px 6px; }
+table.company-table th:first-child, table.company-table td:first-child { padding-left: 14px; }
+table.company-table th:last-child, table.company-table td:last-child { padding-right: 14px; }
+table.company-table td[data-label="Industry"] .tag {
+  display: inline-block; max-width: 130px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: bottom;
+}
+table.company-table td[data-label="Location"] {
+  max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@container app (max-width: 640px) {
+  #companies-list table.nowrap td.company-cell { width: auto; min-width: 0; max-width: none; }
+  #companies-list table.company-table td[data-label="Industry"] .tag { max-width: none; white-space: normal; overflow: visible; }
+  #companies-list table.company-table td[data-label="Location"] { max-width: none; white-space: normal; overflow: visible; }
+  #companies-list .company-actions-cell { width: auto; }
+  #companies-list .company-actions-cell .row-acts { justify-content: flex-start; }
+}
+.page-jump {
+  display: inline-flex; align-items: center; gap: 6px; color: var(--text-3);
+  font-size: var(--fs-caption); white-space: nowrap; vertical-align: middle;
+}
+.page-jump .form-input { width: 64px; min-height: 32px; padding: 0 6px; display: inline-block; }
 .row .chev { color: var(--fg3); }
 .grow > .tag { margin-top: 6px; }
 .lead-row { flex-wrap: wrap; }
@@ -621,6 +649,11 @@ tbody tr { transition: background-color 100ms ease; }
 @media (hover: hover) { tbody tr:hover td { background: var(--surface-2); } }
 tr.clickable { cursor: pointer; }
 table.nowrap td { white-space: nowrap; }
+table.nowrap td.company-cell { white-space: normal; min-width: 140px; max-width: 380px; }
+td.company-cell .company-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; line-height: 1.35;
+}
 td a { text-decoration: none; }
 @media (hover: hover) { td a:hover { text-decoration: underline; } }
 .cell-main { font-weight: 500; color: var(--text); }
