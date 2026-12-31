@@ -623,6 +623,38 @@ def cmd_profile(args):
     asyncio.run(_profile())
 
 
+def cmd_backfill(args):
+    """Scrape known companies with no contacts for decision-makers right now."""
+    from sellbird.agents.scout import MAX_COMPANIES_PER_CYCLE, MAX_CONTACTS_PER_COMPANY, Scout
+    from sellbird.brain import Brain
+    from sellbird.config import load_config, load_env
+    from sellbird.state import StateManager
+
+    async def _backfill():
+        state = StateManager()
+        await state.init_db()
+        config = load_config()
+        scout = Scout(Brain(state, config.brain), state, config, load_env())
+        remaining = max(1, int(args.limit))
+        processed = added = 0
+        while remaining > 0:
+            batch = min(remaining, MAX_COMPANIES_PER_CYCLE)
+            got = await scout._prospect_via_known_companies(
+                limit=batch,
+                max_prospects=batch * MAX_CONTACTS_PER_COMPANY,
+            )
+            seen = scout.last_backfill_processed
+            if not seen:
+                break
+            processed += seen
+            added += got
+            remaining -= seen
+            print(f"  Checked {processed} companies, added {added} prospects...")
+        print(f"\n  Done: checked {processed} companies, added {added} prospects.\n")
+
+    asyncio.run(_backfill())
+
+
 def cmd_discover(args):
     """Find businesses. The only stage that spends money, so it estimates first."""
     from sellbird.state import StateManager
@@ -1543,6 +1575,13 @@ def main():
     sub.add_argument("--stale-days", type=int, default=90,
                      help="Re-read a site after this many days (default: 90)")
     sub.set_defaults(func=cmd_profile)
+
+    sub = subparsers.add_parser(
+        "backfill",
+        help="Scrape known companies with no contacts for decision-makers now")
+    sub.add_argument("--limit", type=int, default=50,
+                     help="Max companies to check in this pass (default: 50)")
+    sub.set_defaults(func=cmd_backfill)
 
     sub = subparsers.add_parser(
         "signals", help="Review/confirm which signals Sellbird prospects against")

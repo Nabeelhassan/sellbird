@@ -69,7 +69,7 @@ MAX_RESULTS_PER_QUERY = 20
 # Serper free accounts reject num > 10 with HTTP 400
 # "Query pattern not allowed for free accounts" (verified 2026-10-26).
 SERPER_MAX_NUM = 10
-MAX_COMPANIES_PER_CYCLE = 10
+MAX_COMPANIES_PER_CYCLE = 25
 
 # Reading a company's site: the homepage, then up to five pages its own menu
 # links to (team, meet-the-doctors, about, contact...), never more than six
@@ -81,7 +81,7 @@ MAX_SITE_PAGES = 6
 MAX_SITE_FETCHES = 10
 FALLBACK_SITE_PATHS = ("/about", "/about-us", "/team", "/our-team", "/contact", "/contact-us")
 # Named decision makers taken from one company per visit, likeliest first.
-MAX_CONTACTS_PER_COMPANY = 2
+MAX_CONTACTS_PER_COMPANY = 3
 # With no evidence of a company's email format, guess first@ only when
 # something independent of its website says it is small: the ICP's company
 # size, the company's own size on file, or a local-business listing as its
@@ -98,7 +98,7 @@ INBOX_PAGES = ("/contact", "/contact-us")
 INBOX_PREFERRED = ("owner", "office", "info", "contact", "contactus", "hello",
                    "team", "service", "sales", "estimates", "quotes",
                    "inquiries", "enquiries", "admin", "support")
-MAX_PROSPECTS_PER_CYCLE = 25
+MAX_PROSPECTS_PER_CYCLE = 75
 
 # Hunter domain-searches per heartbeat. The monthly budget itself is shared
 # with email-pattern lookups and set by HUNTER_MONTHLY_SEARCHES (see
@@ -156,6 +156,7 @@ class Scout:
         self._site_evidence: dict[str, dict] = {}
         self._own_domains: dict[str, bool] = {}
         self._challenged: set[str] = set()
+        self.last_backfill_processed = 0
 
     async def run(self):
         """Main prospecting flow: find leads matching ICP."""
@@ -702,7 +703,9 @@ class Scout:
 
     # ── Strategy 0: Known companies with zero prospects ──
 
-    async def _prospect_via_known_companies(self) -> int:
+    async def _prospect_via_known_companies(
+        self, limit: int | None = None, max_prospects: int | None = None
+    ) -> int:
         """Scrape team pages for companies already on file with no contacts.
 
         Company-only sources (`sellbird discover`, directory scraping, etc.)
@@ -715,14 +718,18 @@ class Scout:
         default_industry = (
             self.config.icp.industries[0] if self.config.icp.industries else ""
         )
+        self.last_backfill_processed = 0
+        batch_size = int(limit or MAX_COMPANIES_PER_CYCLE)
+        prospect_cap = int(max_prospects or MAX_PROSPECTS_PER_CYCLE)
 
         try:
             companies = await self.state.companies_needing_prospects(
-                limit=MAX_COMPANIES_PER_CYCLE
+                limit=batch_size
             )
         except Exception as e:
             logger.debug(f"companies_needing_prospects failed: {e}")
             return 0
+        self.last_backfill_processed = len(companies)
 
         if not companies:
             return 0
@@ -772,7 +779,7 @@ class Scout:
                 f"Scout: Added {prospect.full_name()} ({prospect.title}) "
                 f"at {prospect.company} [backfill, score: {prospect.score}]"
             )
-            if count >= MAX_PROSPECTS_PER_CYCLE:
+            if count >= prospect_cap:
                 break
         return count
 
