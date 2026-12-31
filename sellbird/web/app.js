@@ -1363,6 +1363,8 @@ async function estimateDiscovery() {
       (data.free ? 'Free' : '$' + data.estimated_cost.toFixed(4)) + '</div>' +
     '<div class="muted" style="font-size:13px;margin-top:2px">' +
       data.query_count + ' quer' + (data.query_count === 1 ? 'y' : 'ies') +
+      (data.grid_cell_km ? ' · ' + escHtml(String(data.grid_cell_km)) + ' km grid over ' +
+        data.base_query_count + ' searches' : '') +
       (data.free ? '' : ' &middot; cap is $' + cap.toFixed(2)) + '</div>' +
     (over ? '<div class="test-result error" style="margin-top:12px">' +
       'Over your cap. Raise the cap or narrow the search.</div>' : '') +

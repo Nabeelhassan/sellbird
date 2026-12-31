@@ -3866,7 +3866,7 @@ def _discovery_queries(body: dict, config):
     return build_queries(
         config, cities=cities,
         depth=int(body.get("depth") or 30),
-        limit=int(body.get("limit") or 100),
+        limit=int(body.get("limit") or 200),
         preset=preset,
     )
 
@@ -3899,7 +3899,7 @@ async def get_discovery_providers():
 async def estimate_discovery(request: Request):
     """Projected spend and the exact query list, before anything is called."""
     try:
-        from sellbird.collectors.discover import PROVIDERS, estimate_cost
+        from sellbird.collectors.discover import PROVIDERS, estimate_cost, grid_queries, resolve_coordinates
         from sellbird.config import load_config
 
         body = await request.json()
@@ -3908,16 +3908,33 @@ async def estimate_discovery(request: Request):
             return JSONResponse({"error": f"unknown provider {provider!r}"},
                                 status_code=400)
 
+        config = load_config()
         try:
-            queries = _discovery_queries(body, load_config())
+            base_queries = _discovery_queries(body, config)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        provider_meta = PROVIDERS[provider]
+        grid_cell_km = float(getattr(config.icp, "grid_cell_km", 0) or 0)
+        queries = base_queries
+        if grid_cell_km > 0 and provider_meta.kind == "listings":
+            try:
+                state = _state()
+                await state.init_db()
+                queries = grid_queries(
+                    await resolve_coordinates(state, base_queries), grid_cell_km)
+            except Exception as e:
+                logger.warning("discover estimate grid failed: %s", e)
+                grid_cell_km = 0.0
+                queries = base_queries
         return {
             "provider": provider,
-            "queries": [q.keyword() for q in queries],
+            "queries": [q.keyword() for q in base_queries],
+            "base_query_count": len(base_queries),
+            "grid_cell_km": grid_cell_km if queries is not base_queries else 0,
+            "grid_query_count": len(queries),
             "query_count": len(queries),
             "estimated_cost": round(estimate_cost(provider, queries), 4),
-            "free": PROVIDERS[provider].estimate(queries) == 0,
+            "free": provider_meta.estimate(queries) == 0,
         }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -3952,6 +3969,7 @@ async def start_discovery(request: Request):
             queries = _discovery_queries(body, config)
         except ValueError as e:
             return JSONResponse({"success": False, "message": str(e)}, status_code=400)
+        grid_cell_km = float(getattr(config.icp, "grid_cell_km", 0) or 0)
         max_spend = float(body.get("max_spend") or 1.0)
 
         state = _state()
@@ -3968,7 +3986,8 @@ async def start_discovery(request: Request):
                 # Discovery chains straight into profiling: reading the sites
                 # is free, and it is what makes the results worth anything.
                 result = await run_prospecting(state, config, provider, queries,
-                                               max_spend=max_spend)
+                                               max_spend=max_spend,
+                                               grid_cell_km=grid_cell_km)
                 _discovery_report = {
                     **(result.discover or {}),
                     "profiled_companies": result.profiled_companies,
