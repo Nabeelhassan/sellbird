@@ -51,13 +51,14 @@ def env(tmp_path, monkeypatch):
         c.execute("INSERT INTO observations (id, company_id, prospect_id, signal_code, value_text, "
                   "evidence_url) VALUES ('o1', 'c1', '', 'HIRING_ROLE', 'Forklift Operator', "
                   "'https://acme.example/careers')")
-    return {"token": dash.token_store.get()}
+    return {"token": dash.token_store.get(), "db": db}
 
 
 @pytest.fixture
 def client(env):
     with TestClient(dash.app, base_url=ORIGIN,
                     headers={"Authorization": f"Bearer {env['token']}"}) as c:
+        c.db_path = env["db"]
         yield c
 
 
@@ -116,6 +117,16 @@ def test_company_labels_are_folded_for_display_and_filters(client):
     # The same value works as the industry filter, so counts agree with rows.
     by_industry = client.get("/api/companies", params={"industry": "Forging company"}).json()
     assert by_industry["total"] == 2
+
+
+def test_companies_without_a_website_can_be_filtered(client):
+    with sqlite3.connect(client.db_path) as c:
+        c.execute("INSERT INTO companies (id, name, domain, website, industry, location, source) "
+                  "VALUES ('c4', 'No Site Ltd', '', '', 'forging company', 'Springfield', 'discover:test')")
+    without = client.get("/api/companies", params={"has": "no_website"}).json()
+    assert [r["id"] for r in without["rows"]] == ["c4"]
+    with_site = client.get("/api/companies", params={"has": "website"}).json()
+    assert [r["id"] for r in with_site["rows"]] == ["c1", "c2", "c3"]
 
 
 def test_companies_sort_options_and_fit_floor(client):

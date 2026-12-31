@@ -2604,7 +2604,8 @@ function companiesShell() {
       [['all', 'Rating: any'], ['3.5', '3.5★+'], ['4', '4.0★+'], ['4.5', '4.5★+']]) +
     staticSelect('cf-has', 'Must have', 'has',
       [['all', 'Has: any'], ['phone', 'Has: phone'], ['website', 'Has: website'],
-       ['contacts', 'Has: contacts'], ['rating', 'Has: rating'], ['address', 'Has: address']]) +
+       ['no_website', 'No website'], ['contacts', 'Has: contacts'], ['rating', 'Has: rating'],
+       ['address', 'Has: address']]) +
     staticSelect('cf-sort', 'Sort companies', 'sort',
       [['fit', 'Sort: Fit'], ['newest', 'Sort: Newest'], ['name', 'Sort: Name A–Z'],
        ['contacts', 'Sort: Most contacts'], ['rating', 'Sort: Highest rated']]) +

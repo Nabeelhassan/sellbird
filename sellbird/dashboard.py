@@ -1033,6 +1033,7 @@ async def get_companies(request: Request):
     has_checks = {
         "phone": lambda c: bool((c.get("phone") or "").strip()),
         "website": lambda c: bool((c.get("website") or c.get("domain") or "").strip()),
+        "no_website": lambda c: not (c.get("website") or c.get("domain") or "").strip(),
         "address": lambda c: bool((c.get("address") or "").strip()),
         "rating": lambda c: c.get("rating") is not None,
         "contacts": lambda c: (c.get("contact_count") or 0) > 0,
