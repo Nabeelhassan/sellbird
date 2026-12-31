@@ -74,6 +74,9 @@ def in_quiet_hours(config: SellbirdConfig) -> bool:
     now = datetime.now(tz).time()
     start = time.fromisoformat(qh.start)
     end = time.fromisoformat(qh.end)
+    if start == end:
+        # Equal start and end turns quiet hours off: Sellbird runs 24 hours.
+        return False
 
     if start <= end:
         return start <= now <= end

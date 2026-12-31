@@ -5563,8 +5563,10 @@ function limitsHtml(d) {
       r('Sending hours', w ? 'Their local time' + (w.weekdays_only ? ', weekdays only' : '') + '. <code>channels.email.send_window</code>'
                           : 'No window set. <code>channels.email.send_window</code>',
         w ? escHtml(w.start) + ' to ' + escHtml(w.end) : 'Any time') +
-      r('Quiet hours', 'Sellbird does nothing in these hours, ' + escHtml(q.timezone || '') + '. <code>usage.quiet_hours</code>',
-        escHtml(q.start || '') + ' to ' + escHtml(q.end || '')) +
+      (q.start && q.start === q.end
+        ? r('Quiet hours', 'Off. Sellbird runs 24 hours every day. <code>usage.quiet_hours</code>', 'Off')
+        : r('Quiet hours', 'Sellbird does nothing in these hours, ' + escHtml(q.timezone || '') + '. <code>usage.quiet_hours</code>',
+            escHtml(q.start || '') + ' to ' + escHtml(q.end || ''))) +
       r('Follow-ups', 'They stop on a reply, a booked meeting or an opt-out. <code>writer.sequence_length</code>',
         d.follow_ups ? escHtml(String(d.sequence_length)) + ' emails' : 'Off') +
       r('Catch-all addresses', 'Addresses that cannot be confirmed either way. <code>channels.email.send_to_risky</code>',
