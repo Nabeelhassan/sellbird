@@ -1,6 +1,6 @@
 """Canonical company labels: duplicates and casing noise fold into one."""
 
-from sellbird.company_labels import canonical_industry, canonical_location
+from sellbird.company_labels import canonical_industry, canonical_location, industry_sector
 
 
 def test_industry_aliases_fold_duplicates_and_osm_tags():
@@ -24,6 +24,34 @@ def test_industry_case_and_whitespace_are_tidied_without_losing_categories():
     assert canonical_industry("Dental clinic") == "Dental clinic"
     assert canonical_industry("") == ""
     assert canonical_industry(None) == ""
+
+
+def test_industry_sectors_group_fine_grained_categories():
+    assert industry_sector("Italian restaurant") == "Restaurants & bars"
+    assert industry_sector("Steak house") == "Restaurants & bars"
+    assert industry_sector("Cafe") == "Cafes & bakeries"
+    assert industry_sector("Coffee shop") == "Cafes & bakeries"
+    assert industry_sector("Bakery") == "Cafes & bakeries"
+    assert industry_sector("Dentist") == "Dental"
+    assert industry_sector("Cosmetic dentist") == "Dental"
+    assert industry_sector("Personal injury attorney") == "Legal"
+    assert industry_sector("Law firm") == "Legal"
+    assert industry_sector("Tax preparation service") == "Accounting & finance"
+    assert industry_sector("Accountant") == "Accounting & finance"
+    assert industry_sector("Mortgage broker") == "Accounting & finance"
+    assert industry_sector("Medical clinic") == "Medical & health"
+    assert industry_sector("Pharmacy") == "Medical & health"
+    assert industry_sector("Skin care clinic") == "Beauty & wellness"
+    assert industry_sector("Hotel") == "Hotels & lodging"
+    assert industry_sector("Real estate agency") == "Real estate & property"
+    assert industry_sector("Roofing contractor") == "Construction & trades"
+    assert industry_sector("Software company") == "Software & IT"
+    assert industry_sector("Auto repair shop") == "Automotive & transport"
+    assert industry_sector("Recruiter") == "Recruiting & staffing"
+    assert industry_sector("Event venue") == "Community & venues"
+    assert industry_sector("Convenience store") == "Retail & services"
+    assert industry_sector("Certification agency") == "Other"
+    assert industry_sector("") == ""
 
 
 def test_location_duplicates_fold_into_their_canonical_city():

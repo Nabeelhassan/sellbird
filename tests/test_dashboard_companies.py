@@ -119,6 +119,26 @@ def test_company_labels_are_folded_for_display_and_filters(client):
     assert by_industry["total"] == 2
 
 
+def test_companies_can_be_filtered_by_sector(client):
+    with sqlite3.connect(client.db_path) as c:
+        c.executemany(
+            "INSERT INTO companies (id, name, domain, website, industry, location, source) "
+            "VALUES (?, ?, ?, '', ?, 'Springfield', 'discover:test')",
+            [("c5", "Pasta Place", "pasta.example", "Italian restaurant"),
+             ("c6", "Bright Smiles", "smile.example", "Cosmetic dentist"),
+             ("c7", "Ledger Co", "ledger.example", "Tax preparation service")])
+    rests = client.get("/api/companies", params={"sector": "Restaurants & bars"}).json()
+    assert [r["id"] for r in rests["rows"]] == ["c5"]
+    assert rests["rows"][0]["industry"] == "Italian restaurant"
+    assert rests["rows"][0]["sector"] == "Restaurants & bars"
+    assert [r["id"] for r in client.get("/api/companies", params={"sector": "Dental"}).json()["rows"]] == ["c6"]
+    accounting = client.get("/api/companies", params={"sector": "Accounting & finance"}).json()
+    assert [r["id"] for r in accounting["rows"]] == ["c7"]
+    opts = client.get("/api/companies").json()["options"]
+    assert "Restaurants & bars" in opts["sectors"] and "Dental" in opts["sectors"]
+    assert len(opts["sectors"]) < 20
+
+
 def test_companies_without_a_website_can_be_filtered(client):
     with sqlite3.connect(client.db_path) as c:
         c.execute("INSERT INTO companies (id, name, domain, website, industry, location, source) "

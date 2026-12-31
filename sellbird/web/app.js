@@ -2560,12 +2560,12 @@ async function sendingToggle(action) {
 
 const COMPANIES_PER_PAGE = 50;
 let _companiesPage = 0;
-const COMPANY_FILTER_KEYS = ['status', 'industry', 'location', 'source', 'min_fit', 'min_rating', 'has'];
+const COMPANY_FILTER_KEYS = ['status', 'sector', 'location', 'source', 'min_fit', 'min_rating', 'has'];
 const COMPANY_SOURCES = {'discover:google_maps': 'Google Maps', 'discover:osm': 'OpenStreetMap',
                          web_search: 'Web search'};
-let _companyFilters = {q: '', status: 'all', industry: 'all', location: 'all', source: 'all',
+let _companyFilters = {q: '', status: 'all', sector: 'all', location: 'all', source: 'all',
                        min_fit: 'all', min_rating: 'all', has: 'all', sort: 'fit'};
-let _companyOptions = {statuses: [], industries: [], locations: [], sources: []};
+let _companyOptions = {statuses: [], sectors: [], industries: [], locations: [], sources: []};
 let _companyMeta = {total: 0, all_total: 0, page: 1, pages: 1, per_page: COMPANIES_PER_PAGE};
 let _companyRequest = 0;
 let _companySearchTimer = 0;
@@ -2592,8 +2592,8 @@ function companiesShell() {
       'oninput="onCompanySearchInput(this.value)"></label>' +
     '<select class="form-input contact-filter" id="cf-status" aria-label="Filter by status" ' +
       'onchange="_companyFilters.status=this.value;companyFiltersChanged()"></select>' +
-    '<select class="form-input contact-filter" id="cf-industry" aria-label="Filter by industry" ' +
-      'onchange="_companyFilters.industry=this.value;companyFiltersChanged()"></select>' +
+    '<select class="form-input contact-filter" id="cf-sector" aria-label="Filter by sector" ' +
+      'onchange="_companyFilters.sector=this.value;companyFiltersChanged()"></select>' +
     '<select class="form-input contact-filter" id="cf-location" aria-label="Filter by location" ' +
       'onchange="_companyFilters.location=this.value;companyFiltersChanged()"></select>' +
     '<select class="form-input contact-filter" id="cf-source" aria-label="Filter by source" ' +
@@ -2632,8 +2632,8 @@ function syncCompanyFilterControls() {
   const f = _companyFilters;
   f.status = fillCompanySelect('cf-status', 'Status: any',
     (opts.statuses || []).map(v => [v, v]), f.status);
-  f.industry = fillCompanySelect('cf-industry', 'Industry: any',
-    (opts.industries || []).map(v => [v, v]), f.industry);
+  f.sector = fillCompanySelect('cf-sector', 'Sector: any',
+    (opts.sectors || []).map(v => [v, v]), f.sector);
   f.location = fillCompanySelect('cf-location', 'Location: any',
     (opts.locations || []).map(v => [v, v]), f.location);
   f.source = fillCompanySelect('cf-source', 'Source: any',
@@ -2663,7 +2663,7 @@ function companyFiltersChanged() {
 
 function clearCompanyFilters() {
   clearTimeout(_companySearchTimer);
-  _companyFilters = {q: '', status: 'all', industry: 'all', location: 'all', source: 'all',
+  _companyFilters = {q: '', status: 'all', sector: 'all', location: 'all', source: 'all',
                      min_fit: 'all', min_rating: 'all', has: 'all', sort: 'fit'};
   const search = document.getElementById('company-search');
   if (search) search.value = '';

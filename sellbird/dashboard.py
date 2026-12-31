@@ -973,12 +973,13 @@ async def get_companies(request: Request):
     The response also carries the filter options and, for the returned page,
     each company's contact names, emails and phones for quick actions.
     """
-    from sellbird.company_labels import canonical_industry, canonical_location
+    from sellbird.company_labels import canonical_industry, canonical_location, industry_sector
 
     params = request.query_params
     q = (params.get("q") or "").strip().lower()
     status_f = params.get("status") or "all"
     industry_f = params.get("industry") or "all"
+    sector_f = params.get("sector") or "all"
     location_f = params.get("location") or "all"
     source_f = params.get("source") or "all"
     has_f = params.get("has") or "all"
@@ -1009,6 +1010,7 @@ async def get_companies(request: Request):
     """)
     for c in rows:
         c["industry"] = canonical_industry(c.get("industry") or "")
+        c["sector"] = industry_sector(c["industry"])
         c["location"] = canonical_location(c.get("location") or "")
     try:
         from sellbird.config import load_config
@@ -1026,6 +1028,7 @@ async def get_companies(request: Request):
     options = {
         "statuses": sorted({c["register_status"] for c in rows if c.get("register_status")}),
         "industries": sorted({c["industry"] for c in rows if c.get("industry")}, key=str.lower),
+        "sectors": sorted({c["sector"] for c in rows if c.get("sector")}, key=str.lower),
         "locations": sorted({c["location"] for c in rows if c.get("location")}, key=str.lower),
         "sources": sorted({c["source"] for c in rows if c.get("source")}),
     }
@@ -1048,6 +1051,8 @@ async def get_companies(request: Request):
         if status_f != "all" and (c.get("register_status") or "") != status_f:
             return False
         if industry_f != "all" and c.get("industry") != industry_f:
+            return False
+        if sector_f != "all" and c.get("sector") != sector_f:
             return False
         if location_f != "all" and c.get("location") != location_f:
             return False
