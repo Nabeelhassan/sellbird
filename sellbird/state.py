@@ -3027,7 +3027,7 @@ class StateManager:
             await db.commit()
 
     async def companies_needing_prospects(
-        self, limit: int = 10, stale_days: int = 14
+        self, limit: int = 10, stale_days: int = 7
     ) -> list[dict]:
         """Companies with a domain, zero prospects, and no recent check.
 
@@ -3036,16 +3036,18 @@ class StateManager:
         prospecting pass go back and fill that in, instead of only ever
         looking at companies it stumbles into fresh in the same cycle.
 
-        Ordered by ``prospects_checked_at`` (nulls first) rather than
-        recency, so a backfill pass rotates through the whole backlog
-        instead of retrying the same top-N-by-created_at companies every
-        cycle — a company a team page didn't exist for last time is worth
-        another look after ``stale_days``, not a permanent skip.
+        High-value sectors (legal, accounting, dental, medical, construction)
+        and the main cities (Austin, London, Toronto, Sydney) come first, then
+        unchecked companies, then the oldest checked ones. ``stale_days`` is
+        how long a site that yielded nobody ago is retried: 7 days.
         """
+        from sellbird.company_labels import canonical_location, industry_sector
+
+        candidate_limit = max(int(limit) * 100, 2000)
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
-                """SELECT c.id, c.name, c.domain, c.industry, c.phone
+                """SELECT c.id, c.name, c.domain, c.industry, c.location, c.phone
                    FROM companies c
                    LEFT JOIN prospects p ON p.company_id = c.id
                    WHERE c.domain != ''
@@ -3055,9 +3057,29 @@ class StateManager:
                    HAVING COUNT(p.id) = 0
                    ORDER BY c.prospects_checked_at IS NOT NULL, c.prospects_checked_at
                    LIMIT ?""",
-                (f"-{int(stale_days)} days", int(limit)),
+                (f"-{int(stale_days)} days", candidate_limit),
             ) as cursor:
-                return [dict(r) for r in await cursor.fetchall()]
+                rows = [dict(r) for r in await cursor.fetchall()]
+
+        sector_priority = {
+            "Legal": 0, "Accounting & finance": 1, "Dental": 2,
+            "Medical & health": 3, "Construction & trades": 4,
+            "Real estate & property": 5, "Hotels & lodging": 6,
+        }
+        city_priority = {"Austin, TX": 0, "London, UK": 1, "Toronto, ON": 2, "Sydney, NSW": 3}
+
+        def rank(row: dict):
+            sector = industry_sector(row.get("industry") or "")
+            city = canonical_location(row.get("location") or "")
+            return (
+                sector_priority.get(sector, 9),
+                city_priority.get(city, 9),
+                row.get("prospects_checked_at") is not None,
+                row.get("prospects_checked_at") or "",
+            )
+
+        rows.sort(key=rank)
+        return rows[:int(limit)]
 
     async def mark_prospects_checked(self, company_id: str):
         """Record that a prospect-backfill pass looked at this company,
